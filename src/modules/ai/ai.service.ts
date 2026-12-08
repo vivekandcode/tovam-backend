@@ -203,7 +203,26 @@ export class AiService {
     const executedTools: string[] = [];
     let finalReply = 'Reached the maximum number of tool execution steps.';
 
-    let toolsEnabled = true;
+    let toolsEnabled = config.capabilities?.tools !== false;
+    let capabilities = config.capabilities ?? null;
+    const persistToolCapability = async (supported: boolean) => {
+      if (capabilities?.tools === supported) {
+        return;
+      }
+      capabilities = { ...(capabilities ?? {}), tools: supported };
+      try {
+        await this.aiConfigService.updateCapabilities(config.id, {
+          tools: supported,
+        });
+      } catch (err) {
+        this.logger.warn(
+          `Failed to persist tool capability for config ${config.id}: ${
+            err instanceof Error ? err.message : 'unknown error'
+          }`,
+        );
+      }
+    };
+
     const onLog = (log: any) =>
       this.apiLogsService?.record({
         userId,
@@ -231,6 +250,9 @@ export class AiService {
           },
           this.fetchFn,
         );
+        if (toolsEnabled && capabilities?.tools === undefined) {
+          await persistToolCapability(true);
+        }
       } catch (error) {
         const msg = error instanceof Error ? error.message.toLowerCase() : '';
         if (
@@ -239,6 +261,7 @@ export class AiService {
           msg.includes('not supported')
         ) {
           toolsEnabled = false;
+          await persistToolCapability(false);
           response = await callLlmProvider(
             {
               provider: config.provider,

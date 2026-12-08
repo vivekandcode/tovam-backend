@@ -26,6 +26,10 @@ export enum AiApiFormat {
   ANTHROPIC = 'ANTHROPIC',
 }
 
+export interface ModelCapabilities {
+  tools?: boolean;
+}
+
 @Entity({ name: 'ai_provider_configs' })
 @Index('IDX_ai_provider_configs_user_id', ['userId'])
 @Index('IDX_ai_provider_configs_user_provider_active', ['userId', 'provider', 'isActive'])
@@ -72,6 +76,9 @@ export class AiProviderConfig {
 
   @Column({ name: 'is_active', type: 'boolean', default: false })
   isActive!: boolean;
+
+  @Column({ type: 'jsonb', nullable: true })
+  capabilities!: ModelCapabilities | null;
 
   @Column({ name: 'last_used_at', type: 'timestamptz', nullable: true })
   lastUsedAt!: Date | null;

@@ -51,11 +51,12 @@ describe('AiConfigService', () => {
       },
       update: async (criteria: any, partial: any) => {
         for (const item of store) {
+          const matchesId = criteria.id === undefined || item.id === criteria.id;
           const matchesUser =
             criteria.userId === undefined || item.userId === criteria.userId;
           const matchesActive =
             criteria.isActive === undefined || item.isActive === criteria.isActive;
-          if (matchesUser && matchesActive) {
+          if (matchesId && matchesUser && matchesActive) {
             Object.assign(item, partial);
           }
         }
@@ -107,6 +108,7 @@ describe('AiConfigService', () => {
         encryptedApiKey: encryptSecret('sk-old-a-11111111', TEST_MASTER_KEY),
         keyHint: '****1111',
         isActive: true,
+        capabilities: null,
         lastUsedAt: null,
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -123,6 +125,7 @@ describe('AiConfigService', () => {
         encryptedApiKey: encryptSecret('sk-user-b-22222222', TEST_MASTER_KEY),
         keyHint: '****2222',
         isActive: true,
+        capabilities: null,
         lastUsedAt: null,
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -165,6 +168,7 @@ describe('AiConfigService', () => {
         encryptedApiKey: encryptSecret('sk-user-a-11111111', TEST_MASTER_KEY),
         keyHint: '****1111',
         isActive: true,
+        capabilities: null,
         lastUsedAt: null,
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -177,6 +181,38 @@ describe('AiConfigService', () => {
       () => service.getActiveDecryptedConfig(USER_B),
       (err: unknown) => err instanceof ForbiddenException,
     );
+  });
+
+  it('persists capabilities and resets them when model changes', async () => {
+    const store: AiProviderConfig[] = [
+      {
+        id: 'cfg-cap',
+        userId: USER_A,
+        user: undefined as any,
+        provider: AiProvider.OPENAI,
+        label: 'Cap Test',
+        model: 'legacy-model',
+        baseUrl: null,
+        apiFormat: AiApiFormat.OPENAI_COMPATIBLE,
+        encryptedApiKey: encryptSecret('sk-user-a-11111111', TEST_MASTER_KEY),
+        keyHint: '****1111',
+        isActive: true,
+        capabilities: null,
+        lastUsedAt: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    ];
+
+    const service = createServiceWithStore(store);
+
+    await service.updateCapabilities('cfg-cap', { tools: false });
+    assert.deepEqual(store[0].capabilities, { tools: false });
+
+    const updated = await service.update(USER_A, 'cfg-cap', {
+      model: 'gpt-4o-mini',
+    });
+    assert.equal(updated.capabilities, null);
   });
 });
 
@@ -195,6 +231,7 @@ describe('AiService', () => {
           baseUrl: null,
           apiFormat: AiApiFormat.OPENAI_COMPATIBLE,
           apiKey: 'sk-test-key-1234',
+          capabilities: null,
         };
       },
       getDecryptedConfigById: async (userId: string, configId: string) => {
@@ -207,8 +244,10 @@ describe('AiService', () => {
           baseUrl: 'https://api.groq.com/openai/v1',
           apiFormat: AiApiFormat.OPENAI_COMPATIBLE,
           apiKey: 'sk-custom-key',
+          capabilities: null,
         };
       },
+      updateCapabilities: async () => undefined,
       touchLastUsed: async () => undefined,
     };
 
@@ -314,5 +353,97 @@ describe('AiService', () => {
     });
     assert.equal(switched.model, 'custom-free-model');
     assert.equal(updatedConvConfigId, 'cfg-2');
+  });
+
+  it('caches tools=false on unsupported error and skips tools on subsequent calls', async () => {
+    let cachedCapabilities: { tools?: boolean } | null = null;
+    const fakeAiConfigService = {
+      getActiveDecryptedConfig: async (userId: string) => ({
+        id: 'cfg-no-tools',
+        userId,
+        provider: AiProvider.OPENAI,
+        model: 'no-tools-model',
+        baseUrl: null,
+        apiFormat: AiApiFormat.OPENAI_COMPATIBLE,
+        apiKey: 'sk-test-key-1234',
+        capabilities: cachedCapabilities,
+      }),
+      getDecryptedConfigById: async (userId: string, configId: string) => ({
+        id: configId,
+        userId,
+        provider: AiProvider.OPENAI,
+        model: 'no-tools-model',
+        baseUrl: null,
+        apiFormat: AiApiFormat.OPENAI_COMPATIBLE,
+        apiKey: 'sk-test-key-1234',
+        capabilities: cachedCapabilities,
+      }),
+      updateCapabilities: async (_id: string, patch: { tools?: boolean }) => {
+        cachedCapabilities = { ...(cachedCapabilities ?? {}), ...patch };
+      },
+      touchLastUsed: async () => undefined,
+    };
+
+    const fakeConversationsService = {
+      findOne: async () => ({ id: 'conv-1', aiProviderConfigId: 'cfg-no-tools' }),
+      create: async () => ({ id: 'conv-1', aiProviderConfigId: 'cfg-no-tools' }),
+      update: async () => ({ id: 'conv-1', aiProviderConfigId: 'cfg-no-tools' }),
+      getSummary: async () => null,
+      getRecentMessages: async () => [],
+      getMessagesForSummarization: async () => [],
+      addMessage: async (msg: any) => ({ id: 'msg-1', ...msg }),
+    };
+
+    const fakeUserMemoriesService = {
+      findActiveForPrompt: async () => [],
+    };
+
+    const fakeTasksService = {
+      findAll: async () => [],
+    };
+
+    const sentToolCounts: number[] = [];
+    const mockFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      sentToolCounts.push(Array.isArray(body.tools) ? body.tools.length : 0);
+
+      if (sentToolCounts.length === 1) {
+        return new Response(
+          JSON.stringify({
+            error: { message: 'Tool calling is not supported by this model' },
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'Plain text reply' } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const aiService = new AiService(
+      fakeAiConfigService as any,
+      fakeTasksService as any,
+      fakeConversationsService as any,
+      fakeUserMemoriesService as any,
+    );
+    aiService.setFetchForTesting(mockFetch);
+
+    // First call: tries with tools, gets unsupported error, caches tools=false, retries without tools
+    const first = await aiService.chat(USER_A, { message: 'Hello' });
+    assert.equal(first.reply, 'Plain text reply');
+    assert.deepEqual(cachedCapabilities, { tools: false });
+    assert.equal(sentToolCounts.length, 2);
+    assert.ok(sentToolCounts[0] > 0);
+    assert.equal(sentToolCounts[1], 0);
+
+    // Second call: skips tools immediately -> only 1 API call
+    const second = await aiService.chat(USER_A, { message: 'Hello again' });
+    assert.equal(second.reply, 'Plain text reply');
+    assert.equal(sentToolCounts.length, 3);
+    assert.equal(sentToolCounts[2], 0);
   });
 });

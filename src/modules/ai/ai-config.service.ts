@@ -15,6 +15,7 @@ import {
   AiApiFormat,
   AiProvider,
   AiProviderConfig,
+  ModelCapabilities,
 } from './entities/ai-provider-config.entity';
 import { decryptSecret, encryptSecret, maskApiKey } from './utils/secret-crypto.util';
 import { validateSafeBaseUrl } from './utils/url-security.util';
@@ -29,6 +30,7 @@ export interface SanitizedAiConfig {
   apiFormat: AiApiFormat;
   keyHint: string;
   isActive: boolean;
+  capabilities: ModelCapabilities | null;
   lastUsedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -42,6 +44,7 @@ export interface DecryptedAiConfig {
   baseUrl: string | null;
   apiFormat: AiApiFormat;
   apiKey: string;
+  capabilities: ModelCapabilities | null;
 }
 
 @Injectable()
@@ -75,6 +78,7 @@ export class AiConfigService {
       apiFormat: entity.apiFormat,
       keyHint: entity.keyHint,
       isActive: entity.isActive,
+      capabilities: entity.capabilities ?? null,
       lastUsedAt: entity.lastUsedAt,
       createdAt: entity.createdAt,
       updatedAt: entity.updatedAt,
@@ -196,12 +200,19 @@ export class AiConfigService {
         await repo.update({ userId, isActive: true }, { isActive: false });
       }
 
+      const modelChanged =
+        (dto.provider !== undefined && dto.provider !== entity.provider) ||
+        (dto.model !== undefined && dto.model.trim() !== entity.model) ||
+        (safeBaseUrl !== undefined && safeBaseUrl !== entity.baseUrl) ||
+        (dto.apiFormat !== undefined && dto.apiFormat !== entity.apiFormat);
+
       if (dto.provider !== undefined) entity.provider = dto.provider;
       if (dto.label !== undefined) entity.label = dto.label.trim() || null;
       if (dto.model !== undefined) entity.model = dto.model.trim();
       if (safeBaseUrl !== undefined) entity.baseUrl = safeBaseUrl;
       if (dto.apiFormat !== undefined) entity.apiFormat = dto.apiFormat;
       if (dto.isActive !== undefined) entity.isActive = dto.isActive;
+      if (modelChanged) entity.capabilities = null;
       if (rawApiKey && masterKey) {
         entity.encryptedApiKey = encryptSecret(rawApiKey, masterKey);
         entity.keyHint = maskApiKey(rawApiKey);
@@ -260,6 +271,7 @@ export class AiConfigService {
       baseUrl: config.baseUrl,
       apiFormat: config.apiFormat,
       apiKey,
+      capabilities: config.capabilities ?? null,
     };
   }
 
@@ -287,7 +299,23 @@ export class AiConfigService {
       baseUrl: config.baseUrl,
       apiFormat: config.apiFormat,
       apiKey,
+      capabilities: config.capabilities ?? null,
     };
+  }
+
+  async updateCapabilities(
+    id: string,
+    patch: Partial<ModelCapabilities>,
+  ): Promise<void> {
+    const existing = await this.configRepository.findOne({ where: { id } });
+    if (!existing) {
+      return;
+    }
+    const merged: ModelCapabilities = {
+      ...(existing.capabilities ?? {}),
+      ...patch,
+    };
+    await this.configRepository.update({ id }, { capabilities: merged });
   }
 
   async touchLastUsed(id: string): Promise<void> {
