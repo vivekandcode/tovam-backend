@@ -1,4 +1,5 @@
-import { IsDateString, IsIn, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsDateString, IsEnum, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { TaskStatus } from '../entities/task.entity';
 
 export class UpdateTaskDto {
   @IsOptional()
@@ -13,8 +14,8 @@ export class UpdateTaskDto {
   description?: string | null;
 
   @IsOptional()
-  @IsIn(['todo', 'in_progress', 'done'])
-  status?: 'todo' | 'in_progress' | 'done';
+  @IsEnum(TaskStatus)
+  status?: TaskStatus;
 
   @IsOptional()
   @IsDateString()
