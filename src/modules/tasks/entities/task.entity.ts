@@ -3,9 +3,12 @@ import {
   CreateDateColumn,
   Entity,
   Index,
+  JoinColumn,
+  ManyToOne,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
+import { User } from '../../users/entities/user.entity';
 
 export enum TaskStatus {
   TODO = 'todo',
@@ -15,9 +18,18 @@ export enum TaskStatus {
 
 @Entity({ name: 'tasks' })
 @Index('IDX_tasks_status_created_at', ['status', 'createdAt'])
+@Index('IDX_tasks_user_id', ['userId'])
+@Index('IDX_tasks_user_status_created_at', ['userId', 'status', 'createdAt'])
 export class Task {
   @PrimaryGeneratedColumn('uuid')
   id!: string;
+
+  @Column({ name: 'user_id', type: 'uuid' })
+  userId!: string;
+
+  @ManyToOne(() => User, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'user_id' })
+  user!: User;
 
   @Column({ type: 'varchar', length: 180 })
   title!: string;

@@ -2,8 +2,20 @@ import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { HealthModule } from './health/health.module';
-import { TasksModule } from './tasks/tasks.module';
-import { Task } from './tasks/entities/task.entity';
+import { TasksModule } from './modules/tasks/tasks.module';
+import { Task } from './modules/tasks/entities/task.entity';
+import { AiModule } from './modules/ai/ai.module';
+import { AiProviderConfig } from './modules/ai/entities/ai-provider-config.entity';
+import { UsersModule } from './modules/users/users.module';
+import { AuthModule } from './modules/auth/auth.module';
+import { ConversationsModule } from './modules/conversations/conversations.module';
+import { ApiLogsModule } from './modules/api-logs/api-logs.module';
+import { ApiLog } from './modules/api-logs/entities/api-log.entity';
+import { User } from './modules/users/entities/user.entity';
+import { UserMemory } from './modules/users/entities/user-memory.entity';
+import { Conversation } from './modules/conversations/entities/conversation.entity';
+import { Message } from './modules/conversations/entities/message.entity';
+import { ConversationSummary } from './modules/conversations/entities/conversation-summary.entity';
 
 @Module({
   imports: [
@@ -11,12 +23,20 @@ import { Task } from './tasks/entities/task.entity';
     TypeOrmModule.forRootAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService) => {
-        const isProduction = config.get('NODE_ENV') === 'production';
         return {
           type: 'postgres' as const,
           url: config.getOrThrow<string>('DATABASE_URL'),
-          entities: [Task],
-          synchronize: !isProduction,
+          entities: [
+            Task,
+            User,
+            UserMemory,
+            AiProviderConfig,
+            Conversation,
+            Message,
+            ConversationSummary,
+            ApiLog,
+          ],
+          synchronize: false,
           logging: config.get('DB_LOGGING') === 'true',
           ssl: { rejectUnauthorized: false },
           extra: {
@@ -28,6 +48,11 @@ import { Task } from './tasks/entities/task.entity';
     }),
     HealthModule,
     TasksModule,
+    UsersModule,
+    AuthModule,
+    ConversationsModule,
+    ApiLogsModule,
+    AiModule,
   ],
 })
-export class AppModule {}
+export class AppModule { }

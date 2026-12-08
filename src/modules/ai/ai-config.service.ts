@@ -1,0 +1,296 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  InternalServerErrorException,
+  NotFoundException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { InjectRepository } from '@nestjs/typeorm';
+import { DataSource, Repository } from 'typeorm';
+import { UsersService } from '../users/users.service';
+import { getProviderMetadata } from './ai-provider.registry';
+import { CreateAiConfigDto, UpdateAiConfigDto } from './dto/ai-config.dto';
+import {
+  AiApiFormat,
+  AiProvider,
+  AiProviderConfig,
+} from './entities/ai-provider-config.entity';
+import { decryptSecret, encryptSecret, maskApiKey } from './utils/secret-crypto.util';
+import { validateSafeBaseUrl } from './utils/url-security.util';
+
+export interface SanitizedAiConfig {
+  id: string;
+  userId: string;
+  provider: AiProvider;
+  label: string | null;
+  model: string;
+  baseUrl: string | null;
+  apiFormat: AiApiFormat;
+  keyHint: string;
+  isActive: boolean;
+  lastUsedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface DecryptedAiConfig {
+  id: string;
+  userId: string;
+  provider: AiProvider;
+  model: string;
+  baseUrl: string | null;
+  apiFormat: AiApiFormat;
+  apiKey: string;
+}
+
+@Injectable()
+export class AiConfigService {
+  constructor(
+    @InjectRepository(AiProviderConfig)
+    private readonly configRepository: Repository<AiProviderConfig>,
+    private readonly dataSource: DataSource,
+    private readonly configService: ConfigService,
+    private readonly usersService: UsersService,
+  ) {}
+
+  private getMasterKey(): string {
+    const key = this.configService.get<string>('AI_ENCRYPTION_KEY');
+    if (!key || key.trim().length < 16) {
+      throw new InternalServerErrorException(
+        'AI_ENCRYPTION_KEY is not configured (must be at least 16 characters)',
+      );
+    }
+    return key;
+  }
+
+  private sanitize(entity: AiProviderConfig): SanitizedAiConfig {
+    return {
+      id: entity.id,
+      userId: entity.userId,
+      provider: entity.provider,
+      label: entity.label,
+      model: entity.model,
+      baseUrl: entity.baseUrl,
+      apiFormat: entity.apiFormat,
+      keyHint: entity.keyHint,
+      isActive: entity.isActive,
+      lastUsedAt: entity.lastUsedAt,
+      createdAt: entity.createdAt,
+      updatedAt: entity.updatedAt,
+    };
+  }
+
+  async findAll(userId: string): Promise<SanitizedAiConfig[]> {
+    const items = await this.configRepository.find({
+      where: { userId },
+      order: { isActive: 'DESC', createdAt: 'DESC' },
+    });
+    return items.map((item) => this.sanitize(item));
+  }
+
+  async findOne(userId: string, id: string): Promise<SanitizedAiConfig> {
+    const item = await this.configRepository.findOne({ where: { id, userId } });
+    if (!item) {
+      throw new NotFoundException(`AI config ${id} was not found`);
+    }
+    return this.sanitize(item);
+  }
+
+  async create(userId: string, dto: CreateAiConfigDto): Promise<SanitizedAiConfig> {
+    await this.usersService.findOne(userId);
+    const meta = getProviderMetadata(dto.provider);
+    const rawApiKey = dto.apiKey?.trim() ?? '';
+
+    if ((meta?.requiresApiKey ?? true) && rawApiKey.length < 8) {
+      throw new BadRequestException(
+        'API key is required and must be at least 8 characters.',
+      );
+    }
+
+    const safeBaseUrl = dto.baseUrl?.trim()
+      ? await validateSafeBaseUrl(dto.baseUrl, {
+          allowLocalhost: meta?.allowsLocalhost ?? false,
+          requireHttpsInProduction: true,
+        })
+      : meta?.defaultBaseUrl ?? null;
+
+    const apiFormat = dto.apiFormat ?? meta?.apiFormat ?? AiApiFormat.OPENAI_COMPATIBLE;
+    if (meta && !meta.supportedApiFormats.includes(apiFormat)) {
+      throw new BadRequestException(
+        `API format ${apiFormat} is not supported by ${meta.name}.`,
+      );
+    }
+
+    const masterKey = rawApiKey ? this.getMasterKey() : null;
+    const encryptedApiKey =
+      rawApiKey && masterKey ? encryptSecret(rawApiKey, masterKey) : '';
+    const keyHint = rawApiKey ? maskApiKey(rawApiKey) : 'Local (no key)';
+
+    const saved = await this.dataSource.transaction(async (manager) => {
+      const repo = manager.getRepository(AiProviderConfig);
+      if (dto.isActive) {
+        await repo.update({ userId, isActive: true }, { isActive: false });
+      }
+      const entity = repo.create({
+        userId,
+        provider: dto.provider,
+        label: dto.label?.trim() || null,
+        model: dto.model.trim(),
+        baseUrl: safeBaseUrl,
+        apiFormat,
+        encryptedApiKey,
+        keyHint,
+        isActive: dto.isActive ?? false,
+      });
+      return repo.save(entity);
+    });
+
+    return this.sanitize(saved);
+  }
+
+  async update(
+    userId: string,
+    id: string,
+    dto: UpdateAiConfigDto,
+  ): Promise<SanitizedAiConfig> {
+    const rawApiKey = dto.apiKey?.trim();
+    const masterKey = rawApiKey ? this.getMasterKey() : null;
+
+    const existing = await this.configRepository.findOne({ where: { id, userId } });
+    if (!existing) {
+      throw new NotFoundException(`AI config ${id} was not found`);
+    }
+
+    const targetProvider = dto.provider ?? existing.provider;
+    const meta = getProviderMetadata(targetProvider);
+
+    const safeBaseUrl =
+      dto.baseUrl !== undefined
+        ? dto.baseUrl.trim()
+          ? await validateSafeBaseUrl(dto.baseUrl, {
+              allowLocalhost: meta?.allowsLocalhost ?? false,
+              requireHttpsInProduction: true,
+            })
+          : null
+        : undefined;
+
+    if (
+      dto.apiFormat !== undefined &&
+      meta &&
+      !meta.supportedApiFormats.includes(dto.apiFormat)
+    ) {
+      throw new BadRequestException(
+        `API format ${dto.apiFormat} is not supported by ${meta.name}.`,
+      );
+    }
+
+    const saved = await this.dataSource.transaction(async (manager) => {
+      const repo = manager.getRepository(AiProviderConfig);
+      const entity = await repo.findOne({ where: { id, userId } });
+      if (!entity) {
+        throw new NotFoundException(`AI config ${id} was not found`);
+      }
+
+      if (dto.isActive === true) {
+        await repo.update({ userId, isActive: true }, { isActive: false });
+      }
+
+      if (dto.provider !== undefined) entity.provider = dto.provider;
+      if (dto.label !== undefined) entity.label = dto.label.trim() || null;
+      if (dto.model !== undefined) entity.model = dto.model.trim();
+      if (safeBaseUrl !== undefined) entity.baseUrl = safeBaseUrl;
+      if (dto.apiFormat !== undefined) entity.apiFormat = dto.apiFormat;
+      if (dto.isActive !== undefined) entity.isActive = dto.isActive;
+      if (rawApiKey && masterKey) {
+        entity.encryptedApiKey = encryptSecret(rawApiKey, masterKey);
+        entity.keyHint = maskApiKey(rawApiKey);
+      }
+
+      return repo.save(entity);
+    });
+
+    return this.sanitize(saved);
+  }
+
+  async activate(userId: string, id: string): Promise<SanitizedAiConfig> {
+    return this.update(userId, id, { isActive: true });
+  }
+
+  async remove(userId: string, id: string): Promise<void> {
+    const entity = await this.configRepository.findOne({ where: { id, userId } });
+    if (!entity) {
+      throw new NotFoundException(`AI config ${id} was not found`);
+    }
+    await this.configRepository.remove(entity);
+  }
+
+  async getActiveDecryptedConfig(
+    userId: string,
+    provider?: AiProvider,
+  ): Promise<DecryptedAiConfig> {
+    await this.usersService.findOne(userId);
+
+    const where = provider ? { userId, provider, isActive: true } : { userId, isActive: true };
+    let config = await this.configRepository.findOne({ where });
+
+    if (!config && provider) {
+      config = await this.configRepository.findOne({
+        where: { userId, provider },
+        order: { updatedAt: 'DESC' },
+      });
+    }
+
+    if (!config) {
+      throw new ForbiddenException(
+        provider
+          ? `No API key configured for provider "${provider}". Please add your API key first.`
+          : 'No active AI provider API key configured for this user. Please add your API key first.',
+      );
+    }
+
+    const apiKey = config.encryptedApiKey
+      ? decryptSecret(config.encryptedApiKey, this.getMasterKey())
+      : '';
+    return {
+      id: config.id,
+      userId: config.userId,
+      provider: config.provider,
+      model: config.model,
+      baseUrl: config.baseUrl,
+      apiFormat: config.apiFormat,
+      apiKey,
+    };
+  }
+
+  async getDecryptedConfigById(
+    userId: string,
+    configId: string,
+  ): Promise<DecryptedAiConfig> {
+    await this.usersService.findOne(userId);
+    const config = await this.configRepository.findOne({
+      where: { id: configId, userId },
+    });
+    if (!config) {
+      throw new ForbiddenException(
+        `AI provider config ${configId} was not found for this user`,
+      );
+    }
+    const apiKey = config.encryptedApiKey
+      ? decryptSecret(config.encryptedApiKey, this.getMasterKey())
+      : '';
+    return {
+      id: config.id,
+      userId: config.userId,
+      provider: config.provider,
+      model: config.model,
+      baseUrl: config.baseUrl,
+      apiFormat: config.apiFormat,
+      apiKey,
+    };
+  }
+
+  async touchLastUsed(id: string): Promise<void> {
+    await this.configRepository.update({ id }, { lastUsedAt: new Date() });
+  }
+}
