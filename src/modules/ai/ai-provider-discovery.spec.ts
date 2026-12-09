@@ -9,6 +9,7 @@ import { describe, it } from 'node:test';
 import { AiProviderDiscoveryService } from './ai-provider-discovery.service';
 import { getProviderMetadata, listAiProviders } from './ai-provider.registry';
 import { AiApiFormat, AiProvider } from './entities/ai-provider-config.entity';
+import { parseRateLimitHeaders, parseResetTimestamp } from './utils/rate-limit.util';
 import { validateSafeBaseUrl } from './utils/url-security.util';
 
 describe('ai-provider.registry', () => {
@@ -169,6 +170,38 @@ describe('AiProviderDiscoveryService', () => {
         }),
       (err: unknown) => err instanceof BadGatewayException,
     );
+  });
+});
+
+describe('rate-limit.util', () => {
+  it('parses Groq/OpenAI rate-limit headers into QuotaSnapshot', () => {
+    const nowMs = Date.parse('2026-12-09T06:00:00.000Z');
+    const snapshot = parseRateLimitHeaders(
+      {
+        'x-ratelimit-limit-requests': '14400',
+        'x-ratelimit-remaining-requests': '14370',
+        'x-ratelimit-reset-requests': '2m30s',
+        'x-ratelimit-limit-tokens': '18000',
+        'x-ratelimit-remaining-tokens': '17500',
+        'x-ratelimit-reset-tokens': '10s',
+      },
+      200,
+      nowMs,
+    );
+
+    assert.ok(snapshot);
+    assert.equal(snapshot.source, 'headers');
+    assert.equal(snapshot.limitRequests, 14400);
+    assert.equal(snapshot.remainingRequests, 14370);
+    assert.equal(snapshot.requestsResetAt, '2026-12-09T06:02:30.000Z');
+    assert.equal(snapshot.remainingTokens, 17500);
+    assert.equal(snapshot.tokensResetAt, '2026-12-09T06:00:10.000Z');
+  });
+
+  it('returns null when provider sends no rate-limit headers and status is 200', () => {
+    const snapshot = parseRateLimitHeaders({ 'content-type': 'application/json' }, 200);
+    assert.equal(snapshot, null);
+    assert.equal(parseResetTimestamp(undefined), null);
   });
 });
 

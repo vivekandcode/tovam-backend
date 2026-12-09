@@ -69,6 +69,15 @@ export class AiController {
     return this.aiConfigService.activate(user.id, id);
   }
 
+  @Post('config/:id/refresh-quota')
+  @HttpCode(HttpStatus.OK)
+  refreshQuota(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.aiConfigService.refreshQuota(user.id, id);
+  }
+
   @Delete('config/:id')
   @HttpCode(HttpStatus.NO_CONTENT)
   removeConfig(

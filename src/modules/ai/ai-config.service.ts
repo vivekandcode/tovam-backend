@@ -16,6 +16,7 @@ import {
   AiProvider,
   AiProviderConfig,
   ModelCapabilities,
+  QuotaSnapshot,
 } from './entities/ai-provider-config.entity';
 import { decryptSecret, encryptSecret, maskApiKey } from './utils/secret-crypto.util';
 import { validateSafeBaseUrl } from './utils/url-security.util';
@@ -31,6 +32,8 @@ export interface SanitizedAiConfig {
   keyHint: string;
   isActive: boolean;
   capabilities: ModelCapabilities | null;
+  quotaSnapshot: QuotaSnapshot | null;
+  quotaUpdatedAt: Date | null;
   lastUsedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -79,6 +82,8 @@ export class AiConfigService {
       keyHint: entity.keyHint,
       isActive: entity.isActive,
       capabilities: entity.capabilities ?? null,
+      quotaSnapshot: entity.quotaSnapshot ?? null,
+      quotaUpdatedAt: entity.quotaUpdatedAt ?? null,
       lastUsedAt: entity.lastUsedAt,
       createdAt: entity.createdAt,
       updatedAt: entity.updatedAt,
@@ -320,5 +325,93 @@ export class AiConfigService {
 
   async touchLastUsed(id: string): Promise<void> {
     await this.configRepository.update({ id }, { lastUsedAt: new Date() });
+  }
+
+  async updateQuotaSnapshot(
+    id: string,
+    snapshot: QuotaSnapshot,
+  ): Promise<void> {
+    await this.configRepository.update(
+      { id },
+      {
+        quotaSnapshot: snapshot,
+        quotaUpdatedAt: new Date(),
+      },
+    );
+  }
+
+  async refreshQuota(
+    userId: string,
+    id: string,
+    fetchFn: typeof fetch = fetch,
+  ): Promise<SanitizedAiConfig> {
+    const config = await this.configRepository.findOne({ where: { id, userId } });
+    if (!config) {
+      throw new NotFoundException(`AI config ${id} was not found`);
+    }
+
+    if (config.provider === AiProvider.OPENROUTER && config.encryptedApiKey) {
+      const apiKey = decryptSecret(config.encryptedApiKey, this.getMasterKey());
+      const res = await fetchFn('https://openrouter.ai/api/v1/key', {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (res.ok) {
+        const body = (await res.json().catch(() => ({}))) as {
+          data?: {
+            limit?: number | null;
+            limit_remaining?: number | null;
+            limit_reset?: string | null;
+            usage?: number | null;
+          };
+          limit?: number | null;
+          limit_remaining?: number | null;
+          limit_reset?: string | null;
+          usage?: number | null;
+        };
+        const payload = body.data ?? body;
+        const snapshot: QuotaSnapshot = {
+          source: 'api',
+          creditLimit: payload.limit ?? null,
+          creditRemaining: payload.limit_remaining ?? null,
+          creditReset: payload.limit_reset ?? null,
+          usage: payload.usage ?? null,
+        };
+        const now = new Date();
+        await this.configRepository.update(
+          { id: config.id },
+          { quotaSnapshot: snapshot, quotaUpdatedAt: now },
+        );
+        config.quotaSnapshot = snapshot;
+        config.quotaUpdatedAt = now;
+      }
+    } else if (config.provider === AiProvider.OLLAMA_CLOUD && config.encryptedApiKey) {
+      const apiKey = decryptSecret(config.encryptedApiKey, this.getMasterKey());
+      const res = await fetchFn('https://ollama.com/api/usage?range=30d', {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (res.ok) {
+        const payload = (await res.json().catch(() => ({}))) as {
+          usage?: number | null;
+          totalCost?: number | null;
+        };
+        const snapshot: QuotaSnapshot = {
+          source: 'api',
+          usage: payload.usage ?? payload.totalCost ?? null,
+        };
+        const now = new Date();
+        await this.configRepository.update(
+          { id: config.id },
+          { quotaSnapshot: snapshot, quotaUpdatedAt: now },
+        );
+        config.quotaSnapshot = snapshot;
+        config.quotaUpdatedAt = now;
+      }
+    }
+
+    return this.sanitize(config);
   }
 }

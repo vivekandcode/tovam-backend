@@ -7,6 +7,7 @@ export class HealthController {
     return {
       status: 'ok',
       service: 'personal-assistant-backend',
+      uptimeSeconds: Math.floor(process.uptime()),
       timestamp: new Date().toISOString(),
     };
   }

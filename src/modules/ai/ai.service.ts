@@ -14,6 +14,7 @@ import {
   LlmMessage,
   LlmToolDefinition,
 } from './providers/llm-client';
+import { parseRateLimitHeaders } from './utils/rate-limit.util';
 
 const DEFAULT_SYSTEM_PROMPT =
   'You are the AI assistant for this personal assistant project. You can inspect, create, update, and delete tasks using the provided tools. Be concise and confirm any changes you make.';
@@ -223,8 +224,17 @@ export class AiService {
       }
     };
 
-    const onLog = (log: any) =>
-      this.apiLogsService?.record({
+    const onLog = (log: any) => {
+      const snapshot = parseRateLimitHeaders(
+        log?.responseHeaders,
+        log?.responseStatus,
+      );
+      if (snapshot) {
+        void this.aiConfigService
+          .updateQuotaSnapshot(config.id, snapshot)
+          .catch(() => undefined);
+      }
+      return this.apiLogsService?.record({
         userId,
         conversationId: conversation.id,
         aiProviderConfigId: config.id,
@@ -232,6 +242,7 @@ export class AiService {
         model: config.model,
         ...log,
       });
+    };
 
     for (let step = 0; step < MAX_TOOL_ITERATIONS; step++) {
       let response;
