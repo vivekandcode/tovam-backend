@@ -11,6 +11,8 @@ import { AuthModule } from './modules/auth/auth.module';
 import { ConversationsModule } from './modules/conversations/conversations.module';
 import { ApiLogsModule } from './modules/api-logs/api-logs.module';
 import { ApiLog } from './modules/api-logs/entities/api-log.entity';
+import { NotificationsModule } from './modules/notifications/notifications.module';
+import { Notification } from './modules/notifications/entities/notification.entity';
 import { User } from './modules/users/entities/user.entity';
 import { UserMemory } from './modules/users/entities/user-memory.entity';
 import { Conversation } from './modules/conversations/entities/conversation.entity';
@@ -35,6 +37,7 @@ import { ConversationSummary } from './modules/conversations/entities/conversati
             Message,
             ConversationSummary,
             ApiLog,
+            Notification,
           ],
           synchronize: false,
           logging: config.get('DB_LOGGING') === 'true',
@@ -52,6 +55,7 @@ import { ConversationSummary } from './modules/conversations/entities/conversati
     AuthModule,
     ConversationsModule,
     ApiLogsModule,
+    NotificationsModule,
     AiModule,
   ],
 })

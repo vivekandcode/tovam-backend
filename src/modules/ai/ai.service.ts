@@ -305,7 +305,11 @@ export class AiService {
 
       for (const toolCall of response.toolCalls) {
         executedTools.push(toolCall.name);
-        const result = await this.executeTool(toolCall.name, toolCall.arguments);
+        const result = await this.executeTool(
+          userId,
+          toolCall.name,
+          toolCall.arguments,
+        );
         messages.push({
           role: 'tool',
           toolCallId: toolCall.id,
@@ -451,22 +455,23 @@ export class AiService {
   }
 
   private async executeTool(
+    userId: string,
     name: string,
     args: Record<string, unknown>,
   ): Promise<unknown> {
     try {
       switch (name) {
         case 'list_tasks':
-          return await this.tasksService.findAll();
+          return await this.tasksService.findAll(userId);
         case 'create_task':
-          return await this.tasksService.create({
+          return await this.tasksService.create(userId, {
             title: String(args.title ?? ''),
             description:
               typeof args.description === 'string' ? args.description : undefined,
             dueAt: typeof args.dueAt === 'string' ? args.dueAt : undefined,
           });
         case 'update_task':
-          return await this.tasksService.update(String(args.id ?? ''), {
+          return await this.tasksService.update(userId, String(args.id ?? ''), {
             title: typeof args.title === 'string' ? args.title : undefined,
             description:
               typeof args.description === 'string' ? args.description : undefined,
@@ -477,7 +482,7 @@ export class AiService {
             dueAt: typeof args.dueAt === 'string' ? args.dueAt : undefined,
           });
         case 'delete_task':
-          await this.tasksService.remove(String(args.id ?? ''));
+          await this.tasksService.remove(userId, String(args.id ?? ''));
           return { deleted: true, id: args.id };
         default:
           return { error: `Unknown tool: ${name}` };

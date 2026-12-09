@@ -285,8 +285,8 @@ describe('AiService', () => {
 
     const fakeTasksService = {
       findAll: async () => createdTasks,
-      create: async (dto: any) => {
-        const task = { id: 'task-1', ...dto, status: 'todo' };
+      create: async (userId: string, dto: any) => {
+        const task = { id: 'task-1', userId, ...dto, status: 'todo' };
         createdTasks.push(task);
         return task;
       },

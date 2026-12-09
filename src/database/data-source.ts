@@ -8,6 +8,7 @@ import { Conversation } from '../modules/conversations/entities/conversation.ent
 import { Message } from '../modules/conversations/entities/message.entity';
 import { ConversationSummary } from '../modules/conversations/entities/conversation-summary.entity';
 import { ApiLog } from '../modules/api-logs/entities/api-log.entity';
+import { Notification } from '../modules/notifications/entities/notification.entity';
 
 const dataSource = new DataSource({
   type: 'postgres',
@@ -21,6 +22,7 @@ const dataSource = new DataSource({
     Message,
     ConversationSummary,
     ApiLog,
+    Notification,
   ],
   migrations: ['src/database/migrations/*.ts'],
   synchronize: false,
