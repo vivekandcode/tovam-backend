@@ -26,6 +26,21 @@ export enum AiApiFormat {
   ANTHROPIC = 'ANTHROPIC',
 }
 
+export interface QuotaSnapshot {
+  source: 'api' | 'headers';
+  limitRequests?: number | null;
+  remainingRequests?: number | null;
+  requestsResetAt?: string | null;
+  limitTokens?: number | null;
+  remainingTokens?: number | null;
+  tokensResetAt?: string | null;
+  creditLimit?: number | null;
+  creditRemaining?: number | null;
+  creditReset?: string | null;
+  usage?: number | null;
+  lastRateLimitedAt?: string | null;
+}
+
 export interface ModelCapabilities {
   tools?: boolean;
 }
@@ -82,6 +97,12 @@ export class AiProviderConfig {
 
   @Column({ name: 'last_used_at', type: 'timestamptz', nullable: true })
   lastUsedAt!: Date | null;
+
+  @Column({ name: 'quota_snapshot', type: 'jsonb', nullable: true })
+  quotaSnapshot!: QuotaSnapshot | null;
+
+  @Column({ name: 'quota_updated_at', type: 'timestamptz', nullable: true })
+  quotaUpdatedAt!: Date | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date;
