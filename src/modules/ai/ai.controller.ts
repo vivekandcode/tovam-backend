@@ -9,13 +9,16 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AuthenticatedUser } from '../auth/strategies/jwt.strategy';
 import { AiConfigService } from './ai-config.service';
-import { AiService } from './ai.service';
+import { AiService, UploadedAudioFile } from './ai.service';
 import { AiChatDto } from './dto/ai-chat.dto';
 import {
   CreateAiConfigDto,
@@ -91,6 +94,27 @@ export class AiController {
   @HttpCode(HttpStatus.OK)
   chat(@CurrentUser() user: AuthenticatedUser, @Body() dto: AiChatDto) {
     return this.aiService.chat(user.id, dto);
+  }
+
+  @Post('transcribe')
+  @HttpCode(HttpStatus.OK)
+  @UseInterceptors(
+    FileInterceptor('audio', {
+      limits: { fileSize: 25 * 1024 * 1024 },
+    }),
+  )
+  transcribe(
+    @CurrentUser() user: AuthenticatedUser,
+    @UploadedFile() file: UploadedAudioFile | undefined,
+    @Body('aiProviderConfigId') aiProviderConfigId?: string,
+    @Body('provider') provider?: string,
+  ) {
+    return this.aiService.transcribeAudio(
+      user.id,
+      file,
+      aiProviderConfigId,
+      provider,
+    );
   }
 
   @Post('conversations/:id/summarize')

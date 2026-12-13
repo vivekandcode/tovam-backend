@@ -1,12 +1,22 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import {
+  BadGatewayException,
+  BadRequestException,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import { ApiLogsService } from '../api-logs/api-logs.service';
 import { ConversationsService } from '../conversations/conversations.service';
 import { ConversationSummary } from '../conversations/entities/conversation-summary.entity';
 import { MessageRole } from '../conversations/entities/message.entity';
 import { TaskStatus } from '../tasks/entities/task.entity';
 import { TasksService } from '../tasks/tasks.service';
+import { EXPENSE_PERIODS, ExpensePeriod } from '../expenses/dto/expense-query.dto';
+import { ExpensesService } from '../expenses/expenses.service';
 import { UserMemoriesService } from '../users/user-memories.service';
 import { AiConfigService, DecryptedAiConfig } from './ai-config.service';
+import { getProviderMetadata } from './ai-provider.registry';
+import { AiProvider } from './entities/ai-provider-config.entity';
 import { AiChatDto } from './dto/ai-chat.dto';
 import {
   callLlmProvider,
@@ -17,7 +27,7 @@ import {
 import { parseRateLimitHeaders } from './utils/rate-limit.util';
 
 const DEFAULT_SYSTEM_PROMPT =
-  'You are the AI assistant for this personal assistant project. You can inspect, create, update, and delete tasks using the provided tools. Be concise and confirm any changes you make.';
+  'You are the AI assistant for this personal assistant project. You can inspect, create, update, and delete tasks and expenses (including custom expense types) using the provided tools. Be concise and confirm any changes you make.';
 
 const MAX_TOOL_ITERATIONS = 5;
 const RECENT_MESSAGES_LIMIT = 15;
@@ -74,6 +84,88 @@ const PROJECT_TOOLS: LlmToolDefinition[] = [
       required: ['id'],
     },
   },
+  {
+    name: 'list_expenses',
+    description: 'List expenses for a given time period (defaults to current month).',
+    parameters: {
+      type: 'object',
+      properties: {
+        period: {
+          type: 'string',
+          enum: [...EXPENSE_PERIODS],
+          description: 'Time period filter: day, month, last_month, year, or all',
+        },
+      },
+    },
+  },
+  {
+    name: 'create_expense',
+    description:
+      'Create a new expense. Automatically finds or creates the custom expense type by name.',
+    parameters: {
+      type: 'object',
+      properties: {
+        description: {
+          type: 'string',
+          description: 'Expense description (max 500 chars)',
+        },
+        amount: {
+          type: 'number',
+          description: 'Expense amount (positive number)',
+        },
+        typeName: {
+          type: 'string',
+          description: 'Custom expense type/category name (e.g. Food, Travel, Rent)',
+        },
+        expenseDate: {
+          type: 'string',
+          description: 'Expense date in YYYY-MM-DD format (defaults to today)',
+        },
+      },
+      required: ['description', 'amount', 'typeName'],
+    },
+  },
+  {
+    name: 'delete_expense',
+    description: 'Delete an expense by ID.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Expense UUID' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'list_expense_types',
+    description: 'List all custom expense types defined by the user.',
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    name: 'create_expense_type',
+    description: 'Add a new custom expense type.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Custom expense type name (max 80 chars)' },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'delete_expense_type',
+    description: 'Remove a custom expense type by ID.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Expense type UUID' },
+      },
+      required: ['id'],
+    },
+  },
 ];
 
 export interface AiChatResponse {
@@ -83,6 +175,19 @@ export interface AiChatResponse {
   model: string;
   reply: string;
   executedTools: string[];
+}
+
+export interface AiTranscribeResponse {
+  text: string;
+  provider: string;
+  model: string;
+}
+
+export interface UploadedAudioFile {
+  buffer: Buffer;
+  mimetype: string;
+  originalname: string;
+  size: number;
 }
 
 @Injectable()
@@ -96,6 +201,7 @@ export class AiService {
     private readonly conversationsService: ConversationsService,
     private readonly userMemoriesService: UserMemoriesService,
     @Optional() private readonly apiLogsService?: ApiLogsService,
+    @Optional() private readonly expensesService?: ExpensesService,
   ) {}
 
   setFetchForTesting(fetchFn: FetchLike): void {
@@ -484,6 +590,63 @@ export class AiService {
         case 'delete_task':
           await this.tasksService.remove(userId, String(args.id ?? ''));
           return { deleted: true, id: args.id };
+        case 'list_expenses': {
+          if (!this.expensesService) {
+            return { error: 'Expenses service is unavailable' };
+          }
+          const period =
+            typeof args.period === 'string' &&
+            (EXPENSE_PERIODS as readonly string[]).includes(args.period)
+              ? (args.period as ExpensePeriod)
+              : 'month';
+          return await this.expensesService.findAll(userId, { period });
+        }
+        case 'create_expense': {
+          if (!this.expensesService) {
+            return { error: 'Expenses service is unavailable' };
+          }
+          const typeName = String(args.typeName ?? 'General').trim() || 'General';
+          const expenseType = await this.expensesService.findOrCreateTypeByName(
+            userId,
+            typeName,
+          );
+          const now = new Date();
+          const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+          const expenseDate =
+            typeof args.expenseDate === 'string' && args.expenseDate.trim()
+              ? args.expenseDate.trim().slice(0, 10)
+              : today;
+          return await this.expensesService.create(userId, {
+            description: String(args.description ?? ''),
+            amount: Number(args.amount ?? 0),
+            expenseDate,
+            expenseTypeId: expenseType.id,
+          });
+        }
+        case 'delete_expense':
+          if (!this.expensesService) {
+            return { error: 'Expenses service is unavailable' };
+          }
+          await this.expensesService.remove(userId, String(args.id ?? ''));
+          return { deleted: true, id: args.id };
+        case 'list_expense_types':
+          if (!this.expensesService) {
+            return { error: 'Expenses service is unavailable' };
+          }
+          return await this.expensesService.findAllTypes(userId);
+        case 'create_expense_type':
+          if (!this.expensesService) {
+            return { error: 'Expenses service is unavailable' };
+          }
+          return await this.expensesService.createType(userId, {
+            name: String(args.name ?? ''),
+          });
+        case 'delete_expense_type':
+          if (!this.expensesService) {
+            return { error: 'Expenses service is unavailable' };
+          }
+          await this.expensesService.removeType(userId, String(args.id ?? ''));
+          return { deleted: true, id: args.id };
         default:
           return { error: `Unknown tool: ${name}` };
       }
@@ -492,5 +655,68 @@ export class AiService {
         error: error instanceof Error ? error.message : 'Tool execution failed',
       };
     }
+  }
+
+  async transcribeAudio(
+    userId: string,
+    file: UploadedAudioFile | undefined,
+    preferredConfigId?: string,
+    preferredProvider?: string,
+  ): Promise<AiTranscribeResponse> {
+    if (!file || !file.buffer || file.size === 0) {
+      throw new BadRequestException('Audio file is required');
+    }
+
+    const config = await this.aiConfigService.getTranscriptionConfig(
+      userId,
+      preferredConfigId,
+      preferredProvider,
+    );
+
+    const metadata = getProviderMetadata(config.provider);
+    const baseUrl = (config.baseUrl ?? metadata?.defaultBaseUrl ?? '').replace(
+      /\/$/,
+      '',
+    );
+    const transcriptionModel =
+      config.provider === AiProvider.GROQ
+        ? 'whisper-large-v3-turbo'
+        : 'whisper-1';
+
+    const formData = new FormData();
+    const audioBlob = new Blob([new Uint8Array(file.buffer)], {
+      type: file.mimetype || 'audio/webm',
+    });
+    formData.append(
+      'file',
+      audioBlob,
+      file.originalname || 'recording.webm',
+    );
+    formData.append('model', transcriptionModel);
+
+    const response = await this.fetchFn(`${baseUrl}/audio/transcriptions`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${config.apiKey}`,
+      },
+      body: formData,
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text().catch(() => '');
+      this.logger.warn(
+        `Audio transcription failed (${response.status}): ${errorText.slice(0, 200)}`,
+      );
+      throw new BadGatewayException(
+        `Audio transcription failed (${response.status})`,
+      );
+    }
+
+    const data = (await response.json()) as { text?: string };
+    return {
+      text: String(data.text ?? '').trim(),
+      provider: config.provider,
+      model: transcriptionModel,
+    };
   }
 }

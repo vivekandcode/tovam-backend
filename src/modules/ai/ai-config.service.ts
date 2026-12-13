@@ -308,6 +308,62 @@ export class AiConfigService {
     };
   }
 
+  async getTranscriptionConfig(
+    userId: string,
+    preferredConfigId?: string,
+    preferredProvider?: string,
+  ): Promise<DecryptedAiConfig> {
+    await this.usersService.findOne(userId);
+    const supported = new Set<AiProvider>([AiProvider.GROQ, AiProvider.OPENAI]);
+
+    if (preferredProvider === AiProvider.GROQ || preferredProvider === AiProvider.OPENAI) {
+      const configs = await this.configRepository.find({
+        where: { userId, provider: preferredProvider },
+        order: { isActive: 'DESC', updatedAt: 'DESC' },
+      });
+      if (configs.length === 0) {
+        throw new BadRequestException(
+          `No ${preferredProvider.toUpperCase()} provider is configured for audio transcription`,
+        );
+      }
+      const preferredMatch = preferredConfigId
+        ? configs.find((item) => item.id === preferredConfigId)
+        : undefined;
+      return this.getDecryptedConfigById(
+        userId,
+        (preferredMatch ?? configs[0]).id,
+      );
+    }
+
+    if (preferredConfigId) {
+      const preferred = await this.configRepository.findOne({
+        where: { id: preferredConfigId, userId },
+      });
+      if (preferred && supported.has(preferred.provider)) {
+        return this.getDecryptedConfigById(userId, preferred.id);
+      }
+    }
+
+    const configs = await this.configRepository.find({
+      where: { userId },
+      order: { isActive: 'DESC', updatedAt: 'DESC' },
+    });
+
+    const groqConfig = configs.find(
+      (item) => item.provider === AiProvider.GROQ,
+    );
+    const chosen =
+      groqConfig ?? configs.find((item) => item.provider === AiProvider.OPENAI);
+
+    if (!chosen) {
+      throw new BadRequestException(
+        'No Groq or OpenAI provider is configured for audio transcription',
+      );
+    }
+
+    return this.getDecryptedConfigById(userId, chosen.id);
+  }
+
   async updateCapabilities(
     id: string,
     patch: Partial<ModelCapabilities>,

@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { ApiLogsModule } from '../api-logs/api-logs.module';
 import { AuthModule } from '../auth/auth.module';
 import { ConversationsModule } from '../conversations/conversations.module';
+import { ExpensesModule } from '../expenses/expenses.module';
 import { TasksModule } from '../tasks/tasks.module';
 import { UsersModule } from '../users/users.module';
 import { AiConfigService } from './ai-config.service';
@@ -21,6 +22,7 @@ import { AiProviderConfig } from './entities/ai-provider-config.entity';
     ApiLogsModule,
     AuthModule,
     ConversationsModule,
+    ExpensesModule,
     TasksModule,
     UsersModule,
   ],
