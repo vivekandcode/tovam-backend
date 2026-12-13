@@ -13,6 +13,9 @@ import { ApiLogsModule } from './modules/api-logs/api-logs.module';
 import { ApiLog } from './modules/api-logs/entities/api-log.entity';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { Notification } from './modules/notifications/entities/notification.entity';
+import { ExpensesModule } from './modules/expenses/expenses.module';
+import { Expense } from './modules/expenses/entities/expense.entity';
+import { ExpenseType } from './modules/expenses/entities/expense-type.entity';
 import { User } from './modules/users/entities/user.entity';
 import { UserMemory } from './modules/users/entities/user-memory.entity';
 import { Conversation } from './modules/conversations/entities/conversation.entity';
@@ -38,6 +41,8 @@ import { ConversationSummary } from './modules/conversations/entities/conversati
             ConversationSummary,
             ApiLog,
             Notification,
+            Expense,
+            ExpenseType,
           ],
           synchronize: false,
           logging: config.get('DB_LOGGING') === 'true',
@@ -56,6 +61,7 @@ import { ConversationSummary } from './modules/conversations/entities/conversati
     ConversationsModule,
     ApiLogsModule,
     NotificationsModule,
+    ExpensesModule,
     AiModule,
   ],
 })
