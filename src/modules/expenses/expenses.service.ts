@@ -5,12 +5,28 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { AppLookup } from '../lookups/entities/app-lookup.entity';
+import { SettingsService } from '../settings/settings.service';
 import { CreateExpenseTypeDto } from './dto/create-expense-type.dto';
 import { CreateExpenseDto } from './dto/create-expense.dto';
 import { ExpensePeriod, ExpenseQueryDto } from './dto/expense-query.dto';
 import { UpdateExpenseDto } from './dto/update-expense.dto';
-import { ExpenseType } from './entities/expense-type.entity';
 import { Expense } from './entities/expense.entity';
+import { ExchangeRatesService } from './exchange-rates.service';
+
+export interface ExpenseWithConversion extends Expense {
+  convertedAmount: number;
+  displayCurrency: string;
+}
+
+const EXPENSE_TYPE_LOOKUP = 'expense-type';
+
+export interface ExpenseTypeItem {
+  id: string;
+  userId: string;
+  name: string;
+  createdAt: Date;
+}
 
 function formatDateOnly(date: Date): string {
   const year = date.getFullYear();
@@ -54,79 +70,140 @@ export class ExpensesService {
   constructor(
     @InjectRepository(Expense)
     private readonly expensesRepository: Repository<Expense>,
-    @InjectRepository(ExpenseType)
-    private readonly expenseTypesRepository: Repository<ExpenseType>,
+    @InjectRepository(AppLookup)
+    private readonly lookupsRepository: Repository<AppLookup>,
+    private readonly exchangeRatesService: ExchangeRatesService,
+    private readonly settingsService: SettingsService,
   ) {}
 
-  findAllTypes(userId: string): Promise<ExpenseType[]> {
-    return this.expenseTypesRepository.find({
-      where: { userId },
-      order: { name: 'ASC' },
-    });
+  private buildTypeKey(userId: string, name: string): string {
+    return `${userId}:${name.trim().toLowerCase()}`;
+  }
+
+  private toExpenseTypeItem(row: AppLookup, userId: string): ExpenseTypeItem {
+    return {
+      id: row.id,
+      userId,
+      name: row.value ?? row.label ?? row.key,
+      createdAt: row.createdAt,
+    };
+  }
+
+  async findAllTypes(userId: string): Promise<ExpenseTypeItem[]> {
+    const rows = await this.lookupsRepository
+      .createQueryBuilder('lookup')
+      .where('lookup.type = :type', { type: EXPENSE_TYPE_LOOKUP })
+      .andWhere('lookup.isActive = :isActive', { isActive: true })
+      .andWhere(`lookup.metadata ->> 'userId' = :userId`, { userId })
+      .orderBy('lookup.value', 'ASC')
+      .getMany();
+
+    return rows.map((row) => this.toExpenseTypeItem(row, userId));
   }
 
   async createType(
     userId: string,
     dto: CreateExpenseTypeDto,
-  ): Promise<ExpenseType> {
+  ): Promise<ExpenseTypeItem> {
     const trimmedName = dto.name.trim();
-    const existing = await this.expenseTypesRepository
-      .createQueryBuilder('type')
-      .where('type.userId = :userId', { userId })
-      .andWhere('LOWER(type.name) = LOWER(:name)', { name: trimmedName })
-      .getOne();
+    const key = this.buildTypeKey(userId, trimmedName);
+    const existing = await this.lookupsRepository.findOne({
+      where: { type: EXPENSE_TYPE_LOOKUP, key },
+    });
 
-    if (existing) {
+    if (existing && existing.isActive) {
       throw new ConflictException(
         `Expense type "${trimmedName}" already exists`,
       );
     }
 
-    const expenseType = this.expenseTypesRepository.create({
-      userId,
-      name: trimmedName,
+    if (existing) {
+      existing.isActive = true;
+      existing.value = trimmedName;
+      existing.label = trimmedName;
+      existing.metadata = { ...(existing.metadata ?? {}), userId };
+      const saved = await this.lookupsRepository.save(existing);
+      return this.toExpenseTypeItem(saved, userId);
+    }
+
+    const lookup = this.lookupsRepository.create({
+      type: EXPENSE_TYPE_LOOKUP,
+      key,
+      value: trimmedName,
+      label: trimmedName,
+      metadata: { userId },
+      isActive: true,
+      sortOrder: 0,
+      expiresAt: null,
     });
-    return this.expenseTypesRepository.save(expenseType);
+    const saved = await this.lookupsRepository.save(lookup);
+    return this.toExpenseTypeItem(saved, userId);
   }
 
   async findOrCreateTypeByName(
     userId: string,
     name: string,
-  ): Promise<ExpenseType> {
+  ): Promise<ExpenseTypeItem> {
     const trimmedName = name.trim();
-    const existing = await this.expenseTypesRepository
-      .createQueryBuilder('type')
-      .where('type.userId = :userId', { userId })
-      .andWhere('LOWER(type.name) = LOWER(:name)', { name: trimmedName })
-      .getOne();
+    const key = this.buildTypeKey(userId, trimmedName);
+    const existing = await this.lookupsRepository.findOne({
+      where: { type: EXPENSE_TYPE_LOOKUP, key },
+    });
 
     if (existing) {
-      return existing;
+      if (!existing.isActive) {
+        existing.isActive = true;
+        existing.value = trimmedName;
+        existing.label = trimmedName;
+        const saved = await this.lookupsRepository.save(existing);
+        return this.toExpenseTypeItem(saved, userId);
+      }
+      return this.toExpenseTypeItem(existing, userId);
     }
 
-    const expenseType = this.expenseTypesRepository.create({
-      userId,
-      name: trimmedName,
+    const lookup = this.lookupsRepository.create({
+      type: EXPENSE_TYPE_LOOKUP,
+      key,
+      value: trimmedName,
+      label: trimmedName,
+      metadata: { userId },
+      isActive: true,
+      sortOrder: 0,
+      expiresAt: null,
     });
-    return this.expenseTypesRepository.save(expenseType);
+    const saved = await this.lookupsRepository.save(lookup);
+    return this.toExpenseTypeItem(saved, userId);
   }
 
-  async findOneType(userId: string, id: string): Promise<ExpenseType> {
-    const expenseType = await this.expenseTypesRepository.findOne({
-      where: { id, userId },
-    });
-    if (!expenseType) {
+  private async findOneTypeLookup(userId: string, id: string): Promise<AppLookup> {
+    const lookup = await this.lookupsRepository
+      .createQueryBuilder('lookup')
+      .where('lookup.id = :id', { id })
+      .andWhere('lookup.type = :type', { type: EXPENSE_TYPE_LOOKUP })
+      .andWhere('lookup.isActive = :isActive', { isActive: true })
+      .andWhere(`lookup.metadata ->> 'userId' = :userId`, { userId })
+      .getOne();
+
+    if (!lookup) {
       throw new NotFoundException(`Expense type ${id} was not found`);
     }
-    return expenseType;
+    return lookup;
+  }
+
+  async findOneType(userId: string, id: string): Promise<ExpenseTypeItem> {
+    const lookup = await this.findOneTypeLookup(userId, id);
+    return this.toExpenseTypeItem(lookup, userId);
   }
 
   async removeType(userId: string, id: string): Promise<void> {
-    const expenseType = await this.findOneType(userId, id);
-    await this.expenseTypesRepository.remove(expenseType);
+    const lookup = await this.findOneTypeLookup(userId, id);
+    await this.lookupsRepository.remove(lookup);
   }
 
-  async findAll(userId: string, query: ExpenseQueryDto = {}): Promise<Expense[]> {
+  async findAll(
+    userId: string,
+    query: ExpenseQueryDto = {},
+  ): Promise<ExpenseWithConversion[]> {
     const period: ExpensePeriod = query.period ?? 'month';
     const range = getPeriodRange(period);
 
@@ -156,10 +233,26 @@ export class ExpensesService {
       );
     }
 
-    return qb
-      .orderBy('expense.expenseDate', 'DESC')
-      .addOrderBy('expense.createdAt', 'DESC')
-      .getMany();
+    const [expenses, settings, ratesMap] = await Promise.all([
+      qb
+        .orderBy('expense.expenseDate', 'DESC')
+        .addOrderBy('expense.createdAt', 'DESC')
+        .getMany(),
+      this.settingsService.getOrCreate(userId),
+      this.exchangeRatesService.getRatesMap(),
+    ]);
+
+    const displayCurrency = settings.currency;
+    return expenses.map((expense) => ({
+      ...expense,
+      displayCurrency,
+      convertedAmount: this.exchangeRatesService.convert(
+        Number(expense.amount),
+        expense.currency,
+        displayCurrency,
+        ratesMap,
+      ),
+    }));
   }
 
   async findOne(userId: string, id: string): Promise<Expense> {
@@ -175,12 +268,15 @@ export class ExpensesService {
 
   async create(userId: string, dto: CreateExpenseDto): Promise<Expense> {
     const expenseType = await this.findOneType(userId, dto.expenseTypeId);
+    const currency =
+      dto.currency ?? (await this.settingsService.getOrCreate(userId)).currency;
     const expense = this.expensesRepository.create({
       userId,
       expenseTypeId: expenseType.id,
       typeName: expenseType.name,
       description: dto.description.trim(),
       amount: Number(dto.amount),
+      currency,
       expenseDate: dto.expenseDate.slice(0, 10),
     });
     const saved = await this.expensesRepository.save(expense);
@@ -195,10 +291,10 @@ export class ExpensesService {
     const expense = await this.findOne(userId, id);
 
     if (dto.expenseTypeId !== undefined) {
-      const expenseType = await this.findOneType(userId, dto.expenseTypeId);
+      const expenseType = await this.findOneTypeLookup(userId, dto.expenseTypeId);
       expense.expenseTypeId = expenseType.id;
       expense.expenseType = expenseType;
-      expense.typeName = expenseType.name;
+      expense.typeName = expenseType.value ?? expenseType.label ?? expenseType.key;
     }
 
     if (dto.description !== undefined) {
@@ -207,6 +303,10 @@ export class ExpensesService {
 
     if (dto.amount !== undefined) {
       expense.amount = Number(dto.amount);
+    }
+
+    if (dto.currency !== undefined) {
+      expense.currency = dto.currency;
     }
 
     if (dto.expenseDate !== undefined) {

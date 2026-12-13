@@ -13,6 +13,10 @@ import { TaskStatus } from '../tasks/entities/task.entity';
 import { TasksService } from '../tasks/tasks.service';
 import { EXPENSE_PERIODS, ExpensePeriod } from '../expenses/dto/expense-query.dto';
 import { ExpensesService } from '../expenses/expenses.service';
+import {
+  SUPPORTED_CURRENCIES,
+  SupportedCurrency,
+} from '../settings/entities/user-setting.entity';
 import { UserMemoriesService } from '../users/user-memories.service';
 import { AiConfigService, DecryptedAiConfig } from './ai-config.service';
 import { getProviderMetadata } from './ai-provider.registry';
@@ -112,6 +116,11 @@ const PROJECT_TOOLS: LlmToolDefinition[] = [
         amount: {
           type: 'number',
           description: 'Expense amount (positive number)',
+        },
+        currency: {
+          type: 'string',
+          enum: [...SUPPORTED_CURRENCIES],
+          description: 'Optional 3-letter currency code (defaults to user settings currency)',
         },
         typeName: {
           type: 'string',
@@ -616,9 +625,17 @@ export class AiService {
             typeof args.expenseDate === 'string' && args.expenseDate.trim()
               ? args.expenseDate.trim().slice(0, 10)
               : today;
+          const currency =
+            typeof args.currency === 'string' &&
+            (SUPPORTED_CURRENCIES as readonly string[]).includes(
+              args.currency.toUpperCase(),
+            )
+              ? (args.currency.toUpperCase() as SupportedCurrency)
+              : undefined;
           return await this.expensesService.create(userId, {
             description: String(args.description ?? ''),
             amount: Number(args.amount ?? 0),
+            currency,
             expenseDate,
             expenseTypeId: expenseType.id,
           });

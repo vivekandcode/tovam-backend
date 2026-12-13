@@ -9,7 +9,7 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 import { User } from '../../users/entities/user.entity';
-import { ExpenseType } from './expense-type.entity';
+import { AppLookup } from '../../lookups/entities/app-lookup.entity';
 
 const numericTransformer = {
   to: (value: number) => value,
@@ -34,9 +34,9 @@ export class Expense {
   @Column({ name: 'expense_type_id', type: 'uuid', nullable: true })
   expenseTypeId!: string | null;
 
-  @ManyToOne(() => ExpenseType, { nullable: true, onDelete: 'SET NULL' })
+  @ManyToOne(() => AppLookup, { nullable: true, onDelete: 'SET NULL' })
   @JoinColumn({ name: 'expense_type_id' })
-  expenseType!: ExpenseType | null;
+  expenseType!: AppLookup | null;
 
   @Column({ name: 'type_name', type: 'varchar', length: 80 })
   typeName!: string;
@@ -51,6 +51,9 @@ export class Expense {
     transformer: numericTransformer,
   })
   amount!: number;
+
+  @Column({ type: 'varchar', length: 10, default: 'INR' })
+  currency!: string;
 
   @Column({ name: 'expense_date', type: 'date' })
   expenseDate!: string;

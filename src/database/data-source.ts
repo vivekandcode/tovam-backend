@@ -10,7 +10,9 @@ import { ConversationSummary } from '../modules/conversations/entities/conversat
 import { ApiLog } from '../modules/api-logs/entities/api-log.entity';
 import { Notification } from '../modules/notifications/entities/notification.entity';
 import { Expense } from '../modules/expenses/entities/expense.entity';
-import { ExpenseType } from '../modules/expenses/entities/expense-type.entity';
+import { ExchangeRate } from '../modules/expenses/entities/exchange-rate.entity';
+import { UserSetting } from '../modules/settings/entities/user-setting.entity';
+import { AppLookup } from '../modules/lookups/entities/app-lookup.entity';
 
 const dataSource = new DataSource({
   type: 'postgres',
@@ -26,7 +28,9 @@ const dataSource = new DataSource({
     ApiLog,
     Notification,
     Expense,
-    ExpenseType,
+    ExchangeRate,
+    UserSetting,
+    AppLookup,
   ],
   migrations: ['src/database/migrations/*.ts'],
   synchronize: false,

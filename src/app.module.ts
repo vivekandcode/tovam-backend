@@ -15,7 +15,11 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
 import { Notification } from './modules/notifications/entities/notification.entity';
 import { ExpensesModule } from './modules/expenses/expenses.module';
 import { Expense } from './modules/expenses/entities/expense.entity';
-import { ExpenseType } from './modules/expenses/entities/expense-type.entity';
+import { ExchangeRate } from './modules/expenses/entities/exchange-rate.entity';
+import { SettingsModule } from './modules/settings/settings.module';
+import { UserSetting } from './modules/settings/entities/user-setting.entity';
+import { LookupsModule } from './modules/lookups/lookups.module';
+import { AppLookup } from './modules/lookups/entities/app-lookup.entity';
 import { User } from './modules/users/entities/user.entity';
 import { UserMemory } from './modules/users/entities/user-memory.entity';
 import { Conversation } from './modules/conversations/entities/conversation.entity';
@@ -42,7 +46,9 @@ import { ConversationSummary } from './modules/conversations/entities/conversati
             ApiLog,
             Notification,
             Expense,
-            ExpenseType,
+            ExchangeRate,
+            UserSetting,
+            AppLookup,
           ],
           synchronize: false,
           logging: config.get('DB_LOGGING') === 'true',
@@ -62,6 +68,8 @@ import { ConversationSummary } from './modules/conversations/entities/conversati
     ApiLogsModule,
     NotificationsModule,
     ExpensesModule,
+    SettingsModule,
+    LookupsModule,
     AiModule,
   ],
 })

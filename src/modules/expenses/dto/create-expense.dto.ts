@@ -1,13 +1,19 @@
 import { Transform, Type } from 'class-transformer';
 import {
   IsDateString,
+  IsIn,
   IsNumber,
+  IsOptional,
   IsString,
   IsUUID,
   MaxLength,
   Min,
   MinLength,
 } from 'class-validator';
+import {
+  SUPPORTED_CURRENCIES,
+  SupportedCurrency,
+} from '../../settings/entities/user-setting.entity';
 
 export class CreateExpenseDto {
   @IsDateString()
@@ -25,6 +31,10 @@ export class CreateExpenseDto {
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0.01)
   amount!: number;
+
+  @IsOptional()
+  @IsIn(SUPPORTED_CURRENCIES)
+  currency?: SupportedCurrency;
 
   @IsUUID()
   expenseTypeId!: string;
