@@ -198,6 +198,7 @@ export interface AiChatResponse {
   model: string;
   reply: string;
   executedTools: string[];
+  title?: string;
 }
 
 export interface AiTranscribeResponse {
@@ -288,14 +289,16 @@ export class AiService {
     userId: string,
     dto: AiChatDto,
     onEvent: (event: AiStreamEvent) => void,
+    abortSignal?: AbortSignal,
   ): Promise<AiChatResponse> {
-    return this.executeChat(userId, dto, onEvent);
+    return this.executeChat(userId, dto, onEvent, abortSignal);
   }
 
   private async executeChat(
     userId: string,
     dto: AiChatDto,
     onEvent?: (event: AiStreamEvent) => void,
+    abortSignal?: AbortSignal,
   ): Promise<AiChatResponse> {
     const existingConversation = dto.conversationId
       ? await this.conversationsService.findOne(userId, dto.conversationId)
@@ -377,6 +380,7 @@ export class AiService {
     let activeConfig = config;
     const executedTools: string[] = [];
     let finalReply = 'Reached the maximum number of tool execution steps.';
+    let wasCancelled = false;
 
     for (
       let candidateIdx = 0;
@@ -387,6 +391,7 @@ export class AiService {
       const hasMoreFallbacks = candidateIdx < candidateConfigs.length - 1;
       let hasEmittedDelta = false;
       let hasExecutedTools = false;
+      let streamedText = '';
       const attemptMessages: LlmMessage[] = [...baseMessages];
       const attemptExecutedTools: string[] = [];
 
@@ -451,10 +456,12 @@ export class AiService {
           tools,
           onLog,
           ...(this.timeoutMs ? { timeoutMs: this.timeoutMs } : {}),
+          ...(abortSignal ? { abortSignal } : {}),
           ...(onEvent
             ? {
                 onTextDelta: (delta: string) => {
                   hasEmittedDelta = true;
+                  streamedText += delta;
                   onEvent({ type: 'delta', text: delta });
                 },
               }
@@ -521,6 +528,13 @@ export class AiService {
         executedTools.push(...attemptExecutedTools);
         break;
       } catch (error) {
+        if (abortSignal?.aborted) {
+          wasCancelled = true;
+          activeConfig = candidate;
+          executedTools.push(...attemptExecutedTools);
+          finalReply = streamedText;
+          break;
+        }
         if (hasMoreFallbacks && !hasEmittedDelta && !hasExecutedTools) {
           this.logger.warn(
             `Model ${candidate.provider}/${candidate.model} failed (${
@@ -533,17 +547,37 @@ export class AiService {
       }
     }
 
-    await this.conversationsService.addMessage({
-      conversationId: conversation.id,
-      role: MessageRole.ASSISTANT,
-      content: finalReply,
-      provider: activeConfig.provider,
-      model: activeConfig.model,
-      metadata: executedTools.length ? { executedTools } : null,
-    });
+    if (!wasCancelled || finalReply.trim().length > 0) {
+      const metadata =
+        executedTools.length || wasCancelled
+          ? {
+              ...(executedTools.length ? { executedTools } : {}),
+              ...(wasCancelled ? { cancelled: true } : {}),
+            }
+          : null;
+
+      await this.conversationsService.addMessage({
+        conversationId: conversation.id,
+        role: MessageRole.ASSISTANT,
+        content: finalReply,
+        provider: activeConfig.provider,
+        model: activeConfig.model,
+        metadata,
+      });
+    }
 
     await this.aiConfigService.touchLastUsed(activeConfig.id);
     await this.maybeRefreshSummary(userId, conversation.id, activeConfig, false);
+    const conversationTitle = !existingConversation
+      ? await this.maybeGenerateConversationTitle(
+          userId,
+          conversation.id,
+          conversation.title,
+          dto.message,
+          finalReply,
+          activeConfig,
+        )
+      : existingConversation.title;
 
     const finalResponse: AiChatResponse = {
       conversationId: conversation.id,
@@ -552,9 +586,68 @@ export class AiService {
       model: activeConfig.model,
       reply: finalReply,
       executedTools,
+      title: conversationTitle,
     };
     onEvent?.({ type: 'done', response: finalResponse });
     return finalResponse;
+  }
+
+  private async maybeGenerateConversationTitle(
+    userId: string,
+    conversationId: string,
+    fallbackTitle: string,
+    userMessage: string,
+    assistantReply: string,
+    config: DecryptedAiConfig,
+  ): Promise<string> {
+    if (!assistantReply.trim()) {
+      return fallbackTitle;
+    }
+
+    try {
+      const result = await callLlmProvider(
+        {
+          provider: config.provider,
+          model: config.model,
+          apiKey: config.apiKey,
+          baseUrl: config.baseUrl,
+          apiFormat: config.apiFormat,
+          systemPrompt:
+            'Generate a concise, meaningful 3 to 6 word title for this conversation based on the user message and assistant reply. Return ONLY the plain title text with no quotes, no markdown, and no trailing punctuation.',
+          messages: [
+            {
+              role: 'user',
+              content: `User: ${userMessage.trim().slice(0, 500)}\nAssistant: ${assistantReply.trim().slice(0, 500)}`,
+            },
+          ],
+          tools: [],
+          timeoutMs: this.timeoutMs ?? 8_000,
+        },
+        this.fetchFn,
+      );
+
+      const cleaned = result.text
+        .replace(/^["'`]+|["'`]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 80);
+
+      if (!cleaned) {
+        return fallbackTitle;
+      }
+
+      await this.conversationsService.update(userId, conversationId, {
+        title: cleaned,
+      });
+      return cleaned;
+    } catch (error) {
+      this.logger.warn(
+        `Failed to generate conversation title for ${conversationId}: ${
+          error instanceof Error ? error.message : 'unknown error'
+        }`,
+      );
+      return fallbackTitle;
+    }
   }
 
   async refreshConversationSummary(

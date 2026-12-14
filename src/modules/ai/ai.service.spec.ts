@@ -497,7 +497,10 @@ describe('AiService', () => {
     aiService.setFetchForTesting(mockFetch);
 
     // First call: tries with tools, gets unsupported error, caches tools=false, retries without tools
-    const first = await aiService.chat(USER_A, { message: 'Hello' });
+    const first = await aiService.chat(USER_A, {
+      conversationId: 'conv-1',
+      message: 'Hello',
+    });
     assert.equal(first.reply, 'Plain text reply');
     assert.deepEqual(cachedCapabilities, { tools: false });
     assert.equal(sentToolCounts.length, 2);
@@ -505,7 +508,10 @@ describe('AiService', () => {
     assert.equal(sentToolCounts[1], 0);
 
     // Second call: skips tools immediately -> only 1 API call
-    const second = await aiService.chat(USER_A, { message: 'Hello again' });
+    const second = await aiService.chat(USER_A, {
+      conversationId: 'conv-1',
+      message: 'Hello again',
+    });
     assert.equal(second.reply, 'Plain text reply');
     assert.equal(sentToolCounts.length, 3);
     assert.equal(sentToolCounts[2], 0);
@@ -618,6 +624,12 @@ describe('AiService', () => {
     };
 
     const fakeConversationsService = {
+      findOne: async () => ({
+        id: 'conv-fb',
+        title: 'Test fallback',
+        aiModelId: 'model-temp',
+        aiProviderConfigId: 'prov-1',
+      }),
       create: async () => ({
         id: 'conv-fb',
         aiModelId: 'model-temp',
@@ -665,7 +677,7 @@ describe('AiService', () => {
     const events: any[] = [];
     const result = await aiService.chatStream(
       USER_A,
-      { message: 'Test fallback', aiModelId: 'model-temp' },
+      { conversationId: 'conv-fb', message: 'Test fallback', aiModelId: 'model-temp' },
       (event) => events.push(event),
     );
 
@@ -710,6 +722,12 @@ describe('AiService', () => {
     };
 
     const fakeConversationsService = {
+      findOne: async () => ({
+        id: 'conv-timeout',
+        title: 'Hello?',
+        aiModelId: 'model-hang',
+        aiProviderConfigId: 'prov-1',
+      }),
       create: async () => ({
         id: 'conv-timeout',
         aiModelId: 'model-hang',
@@ -760,12 +778,209 @@ describe('AiService', () => {
 
     const result = await aiService.chatStream(
       USER_A,
-      { message: 'Hello?' },
+      { conversationId: 'conv-1', message: 'Hello?' },
       () => undefined,
     );
 
     assert.equal(callIdx, 2);
     assert.equal(result.model, 'fast-fallback-model');
     assert.equal(result.reply, 'Fast reply');
+  });
+
+  it('generates a meaningful conversation title from the first message and reply', async () => {
+    const fakeAiConfigService = {
+      getActiveDecryptedConfig: async (userId: string) => ({
+        id: 'cfg-title',
+        providerConfigId: 'prov-title',
+        userId,
+        provider: AiProvider.OPENAI,
+        model: 'gpt-4o-mini',
+        baseUrl: null,
+        apiFormat: AiApiFormat.OPENAI_COMPATIBLE,
+        apiKey: 'sk-test-key',
+        capabilities: { tools: false },
+      }),
+      getActiveDecryptedQueue: async (userId: string) => [
+        {
+          id: 'cfg-title',
+          providerConfigId: 'prov-title',
+          userId,
+          provider: AiProvider.OPENAI,
+          model: 'gpt-4o-mini',
+          baseUrl: null,
+          apiFormat: AiApiFormat.OPENAI_COMPATIBLE,
+          apiKey: 'sk-test-key',
+          capabilities: { tools: false },
+        },
+      ],
+      touchLastUsed: async () => undefined,
+    };
+
+    const updatedTitles: string[] = [];
+    const fakeConversationsService = {
+      findOne: async () => null,
+      create: async (_u: string, dto: any) => ({
+        id: 'conv-new',
+        title: dto.title,
+        aiProviderConfigId: dto.aiProviderConfigId,
+        aiModelId: dto.aiModelId,
+      }),
+      update: async (_u: string, _id: string, dto: any) => {
+        if (dto.title) updatedTitles.push(dto.title);
+        return { id: 'conv-new', title: dto.title };
+      },
+      getSummary: async () => null,
+      getRecentMessages: async () => [],
+      getMessagesForSummarization: async () => [],
+      addMessage: async (msg: any) => ({ id: 'msg-1', ...msg }),
+    };
+
+    let callIdx = 0;
+    const mockFetch: typeof fetch = async () => {
+      callIdx += 1;
+      if (callIdx === 1) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content:
+                    'You can use Frankfurter API (https://api.frankfurter.dev) to convert INR to USD without an API key.',
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '"Free INR to USD APIs"' } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const aiService = new AiService(
+      fakeAiConfigService as any,
+      { findAll: async () => [] } as any,
+      fakeConversationsService as any,
+      { findActiveForPrompt: async () => [] } as any,
+    );
+    aiService.setFetchForTesting(mockFetch);
+
+    const result = await aiService.chat(USER_A, {
+      message: 'Hey is there any free API to convert INR to USD?',
+    });
+
+    assert.equal(callIdx, 2);
+    assert.deepEqual(updatedTitles, ['Free INR to USD APIs']);
+    assert.equal(result.title, 'Free INR to USD APIs');
+  });
+
+  it('cancels streaming on abortSignal and saves partial generated text', async () => {
+    const fakeAiConfigService = {
+      getFallbackQueueConfigs: async (userId: string) => [
+        {
+          id: 'cfg-stream-cancel',
+          providerConfigId: 'prov-cancel',
+          userId,
+          provider: AiProvider.OPENAI,
+          model: 'gpt-4o-mini',
+          baseUrl: 'https://api.openai.com/v1',
+          apiFormat: AiApiFormat.OPENAI_COMPATIBLE,
+          apiKey: 'sk-test-key',
+          capabilities: { tools: false },
+        },
+        {
+          id: 'cfg-unused-fallback',
+          providerConfigId: 'prov-unused',
+          userId,
+          provider: AiProvider.OPENAI,
+          model: 'unused-fallback',
+          baseUrl: 'https://api.openai.com/v1',
+          apiFormat: AiApiFormat.OPENAI_COMPATIBLE,
+          apiKey: 'sk-test-key-2',
+          capabilities: { tools: false },
+        },
+      ],
+      updateQuotaSnapshot: async () => undefined,
+      touchLastUsed: async () => undefined,
+    };
+
+    const persistedMessages: any[] = [];
+    const fakeConversationsService = {
+      findOne: async () => ({
+        id: 'conv-cancel',
+        title: 'Cancel Test',
+        aiModelId: 'cfg-stream-cancel',
+        aiProviderConfigId: 'prov-cancel',
+      }),
+      getSummary: async () => null,
+      getRecentMessages: async () => [],
+      getMessagesForSummarization: async () => [],
+      addMessage: async (msg: any) => {
+        persistedMessages.push(msg);
+        return { id: `msg-${persistedMessages.length}`, ...msg };
+      },
+    };
+
+    const abortController = new AbortController();
+    const encoder = new TextEncoder();
+    let fetchCalls = 0;
+
+    const mockFetch: typeof fetch = async (_url, init) => {
+      fetchCalls += 1;
+      const sseBody = new ReadableStream({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode('data: {"choices":[{"delta":{"content":"Partial "}}]}\n\n'),
+          );
+          controller.enqueue(
+            encoder.encode('data: {"choices":[{"delta":{"content":"answer"}}]}\n\n'),
+          );
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              controller.error(new Error('Client disconnected'));
+            },
+            { once: true },
+          );
+        },
+      });
+      return new Response(sseBody, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    };
+
+    const aiService = new AiService(
+      fakeAiConfigService as any,
+      { findAll: async () => [] } as any,
+      fakeConversationsService as any,
+      { findActiveForPrompt: async () => [] } as any,
+    );
+    aiService.setFetchForTesting(mockFetch);
+
+    let streamed = '';
+    const result = await aiService.chatStream(
+      USER_A,
+      { conversationId: 'conv-cancel', message: 'Write a long answer' },
+      (event) => {
+        if (event.type === 'delta') {
+          streamed += event.text;
+          if (streamed === 'Partial answer') {
+            abortController.abort(new Error('Cancelled by user'));
+          }
+        }
+      },
+      abortController.signal,
+    );
+
+    assert.equal(fetchCalls, 1);
+    assert.equal(result.reply, 'Partial answer');
+    assert.equal(persistedMessages.length, 2);
+    assert.equal(persistedMessages[1].content, 'Partial answer');
+    assert.deepEqual(persistedMessages[1].metadata, { cancelled: true });
   });
 });

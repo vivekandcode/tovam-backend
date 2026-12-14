@@ -48,6 +48,7 @@ export interface LlmCompletionRequest {
   onLog?: (log: LlmHttpLog) => unknown | Promise<unknown>;
   onTextDelta?: (delta: string) => void | Promise<void>;
   timeoutMs?: number;
+  abortSignal?: AbortSignal;
 }
 
 export interface LlmCompletionResponse {
@@ -89,7 +90,10 @@ export async function callLlmProviderStream(
   return callOpenAiStream(req, fetchFn);
 }
 
-function createTimeoutController(timeoutMs: number) {
+function createTimeoutController(
+  timeoutMs: number,
+  externalSignal?: AbortSignal,
+) {
   const controller = new AbortController();
   let timedOut = false;
   const effectiveMs = timeoutMs > 0 ? timeoutMs : DEFAULT_LLM_RESPONSE_TIMEOUT_MS;
@@ -100,9 +104,26 @@ function createTimeoutController(timeoutMs: number) {
     );
   }, effectiveMs);
 
+  const onExternalAbort = () => {
+    controller.abort(
+      externalSignal?.reason ?? new Error('Request cancelled by user'),
+    );
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      onExternalAbort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
   return {
     signal: controller.signal,
-    clear: () => clearTimeout(timer),
+    clear: () => {
+      clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+    },
     isTimedOut: () => timedOut,
     timeoutMessage: `Provider request timed out after ${effectiveMs}ms`,
   };
@@ -116,13 +137,14 @@ async function openLoggedStreamFetch(
   fetchFn: FetchLike,
   onLog?: (log: LlmHttpLog) => unknown | Promise<unknown>,
   timeoutMs = DEFAULT_LLM_RESPONSE_TIMEOUT_MS,
+  abortSignal?: AbortSignal,
 ): Promise<{
   res: Response;
   startedAt: number;
   timeout: ReturnType<typeof createTimeoutController>;
 }> {
   const startedAt = Date.now();
-  const timeout = createTimeoutController(timeoutMs);
+  const timeout = createTimeoutController(timeoutMs, abortSignal);
   let res: Response;
   try {
     res = await fetchFn(url, {
@@ -272,9 +294,10 @@ async function executeLoggedJsonFetch(
   fetchFn: FetchLike,
   onLog?: (log: LlmHttpLog) => unknown | Promise<unknown>,
   timeoutMs = DEFAULT_LLM_RESPONSE_TIMEOUT_MS,
+  abortSignal?: AbortSignal,
 ): Promise<any> {
   const startedAt = Date.now();
-  const timeout = createTimeoutController(timeoutMs);
+  const timeout = createTimeoutController(timeoutMs, abortSignal);
   let res: Response;
   let text: string;
   try {
@@ -416,6 +439,7 @@ async function callOpenAi(
     fetchFn,
     req.onLog,
     req.timeoutMs,
+    req.abortSignal,
   );
   const choice = data?.choices?.[0]?.message;
   const toolCalls: LlmToolCall[] = (choice?.tool_calls ?? []).map((tc: any) => ({
@@ -443,6 +467,7 @@ async function callOpenAiStream(
     fetchFn,
     req.onLog,
     req.timeoutMs,
+    req.abortSignal,
   );
 
   let text = '';
@@ -562,6 +587,7 @@ async function callGemini(
     fetchFn,
     req.onLog,
     req.timeoutMs,
+    req.abortSignal,
   );
   const parts: any[] = data?.candidates?.[0]?.content?.parts ?? [];
   const textParts: string[] = [];
@@ -600,6 +626,7 @@ async function callGeminiStream(
     fetchFn,
     req.onLog,
     req.timeoutMs,
+    req.abortSignal,
   );
 
   let text = '';
@@ -715,6 +742,7 @@ async function callAnthropic(
     fetchFn,
     req.onLog,
     req.timeoutMs,
+    req.abortSignal,
   );
   const blocks: any[] = data?.content ?? [];
   const textParts: string[] = [];
@@ -752,6 +780,7 @@ async function callAnthropicStream(
     fetchFn,
     req.onLog,
     req.timeoutMs,
+    req.abortSignal,
   );
 
   let text = '';

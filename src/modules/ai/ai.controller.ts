@@ -174,19 +174,35 @@ export class AiController {
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!res.writableFinished) {
+        abortController.abort(new Error('Client disconnected'));
+      }
+    };
+    res.on('close', onClose);
+
     const writeEvent = (event: AiStreamEvent) => {
-      if (!res.writableEnded) {
+      if (!res.writableEnded && !abortController.signal.aborted) {
         res.write(`data: ${JSON.stringify(event)}\n\n`);
       }
     };
 
     try {
-      await this.aiService.chatStream(user.id, dto, writeEvent);
+      await this.aiService.chatStream(
+        user.id,
+        dto,
+        writeEvent,
+        abortController.signal,
+      );
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Assistant streaming failed';
-      writeEvent({ type: 'error', message });
+      if (!abortController.signal.aborted) {
+        const message =
+          error instanceof Error ? error.message : 'Assistant streaming failed';
+        writeEvent({ type: 'error', message });
+      }
     } finally {
+      res.off('close', onClose);
       if (!res.writableEnded) {
         res.end();
       }
