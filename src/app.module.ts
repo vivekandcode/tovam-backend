@@ -5,6 +5,7 @@ import { HealthModule } from './health/health.module';
 import { TasksModule } from './modules/tasks/tasks.module';
 import { Task } from './modules/tasks/entities/task.entity';
 import { AiModule } from './modules/ai/ai.module';
+import { AiModel } from './modules/ai/entities/ai-model.entity';
 import { AiProviderConfig } from './modules/ai/entities/ai-provider-config.entity';
 import { UsersModule } from './modules/users/users.module';
 import { AuthModule } from './modules/auth/auth.module';
@@ -20,6 +21,9 @@ import { SettingsModule } from './modules/settings/settings.module';
 import { UserSetting } from './modules/settings/entities/user-setting.entity';
 import { LookupsModule } from './modules/lookups/lookups.module';
 import { AppLookup } from './modules/lookups/entities/app-lookup.entity';
+import { Role } from './modules/roles/entities/role.entity';
+import { RolePermission } from './modules/roles/entities/role-permission.entity';
+import { RolesModule } from './modules/roles/roles.module';
 import { User } from './modules/users/entities/user.entity';
 import { UserMemory } from './modules/users/entities/user-memory.entity';
 import { Conversation } from './modules/conversations/entities/conversation.entity';
@@ -38,8 +42,11 @@ import { ConversationSummary } from './modules/conversations/entities/conversati
           entities: [
             Task,
             User,
+            Role,
+            RolePermission,
             UserMemory,
             AiProviderConfig,
+            AiModel,
             Conversation,
             Message,
             ConversationSummary,
@@ -63,6 +70,7 @@ import { ConversationSummary } from './modules/conversations/entities/conversati
     HealthModule,
     TasksModule,
     UsersModule,
+    RolesModule,
     AuthModule,
     ConversationsModule,
     ApiLogsModule,

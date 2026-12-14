@@ -5,10 +5,12 @@ import {
   Index,
   JoinColumn,
   ManyToOne,
+  OneToMany,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
 import { User } from '../../users/entities/user.entity';
+import type { AiModel } from './ai-model.entity';
 
 export enum AiProvider {
   GEMINI = 'gemini',
@@ -47,7 +49,6 @@ export interface ModelCapabilities {
 
 @Entity({ name: 'ai_provider_configs' })
 @Index('IDX_ai_provider_configs_user_id', ['userId'])
-@Index('IDX_ai_provider_configs_user_provider_active', ['userId', 'provider', 'isActive'])
 export class AiProviderConfig {
   @PrimaryGeneratedColumn('uuid')
   id!: string;
@@ -69,9 +70,6 @@ export class AiProviderConfig {
   @Column({ type: 'varchar', length: 100, nullable: true })
   label!: string | null;
 
-  @Column({ type: 'varchar', length: 120 })
-  model!: string;
-
   @Column({ name: 'base_url', type: 'varchar', length: 255, nullable: true })
   baseUrl!: string | null;
 
@@ -89,20 +87,17 @@ export class AiProviderConfig {
   @Column({ name: 'key_hint', type: 'varchar', length: 24 })
   keyHint!: string;
 
-  @Column({ name: 'is_active', type: 'boolean', default: false })
-  isActive!: boolean;
-
-  @Column({ type: 'jsonb', nullable: true })
-  capabilities!: ModelCapabilities | null;
-
-  @Column({ name: 'last_used_at', type: 'timestamptz', nullable: true })
-  lastUsedAt!: Date | null;
+  @Column({ name: 'is_enabled', type: 'boolean', default: true })
+  isEnabled!: boolean;
 
   @Column({ name: 'quota_snapshot', type: 'jsonb', nullable: true })
   quotaSnapshot!: QuotaSnapshot | null;
 
   @Column({ name: 'quota_updated_at', type: 'timestamptz', nullable: true })
   quotaUpdatedAt!: Date | null;
+
+  @OneToMany('AiModel', 'providerConfig')
+  models?: AiModel[];
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date;

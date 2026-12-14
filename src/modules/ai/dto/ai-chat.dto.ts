@@ -34,6 +34,10 @@ export class AiChatDto {
 
   @IsOptional()
   @IsUUID()
+  aiModelId?: string;
+
+  @IsOptional()
+  @IsUUID()
   aiProviderConfigId?: string;
 
   @IsOptional()

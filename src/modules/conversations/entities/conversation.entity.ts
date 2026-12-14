@@ -8,6 +8,7 @@ import {
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
+import { AiModel } from '../../ai/entities/ai-model.entity';
 import { AiProviderConfig } from '../../ai/entities/ai-provider-config.entity';
 import { Task } from '../../tasks/entities/task.entity';
 import { User } from '../../users/entities/user.entity';
@@ -56,6 +57,13 @@ export class Conversation {
   @ManyToOne(() => AiProviderConfig, { nullable: true, onDelete: 'SET NULL' })
   @JoinColumn({ name: 'ai_provider_config_id' })
   aiProviderConfig!: AiProviderConfig | null;
+
+  @Column({ name: 'ai_model_id', type: 'uuid', nullable: true })
+  aiModelId!: string | null;
+
+  @ManyToOne(() => AiModel, { nullable: true, onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'ai_model_id' })
+  aiModel!: AiModel | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date;

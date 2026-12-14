@@ -17,6 +17,10 @@ export class CreateConversationDto {
   @IsOptional()
   @IsUUID()
   aiProviderConfigId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  aiModelId?: string;
 }
 
 export class UpdateConversationDto {
@@ -33,5 +37,9 @@ export class UpdateConversationDto {
   @IsOptional()
   @IsUUID()
   aiProviderConfigId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  aiModelId?: string;
 }
 

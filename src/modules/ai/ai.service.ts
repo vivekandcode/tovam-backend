@@ -24,10 +24,24 @@ import { AiProvider } from './entities/ai-provider-config.entity';
 import { AiChatDto } from './dto/ai-chat.dto';
 import {
   callLlmProvider,
+  callLlmProviderStream,
   FetchLike,
   LlmMessage,
   LlmToolDefinition,
 } from './providers/llm-client';
+
+export type AiStreamEvent =
+  | {
+      type: 'meta';
+      conversationId: string;
+      aiModelId: string;
+      provider: string;
+      model: string;
+    }
+  | { type: 'delta'; text: string }
+  | { type: 'status'; tool: string }
+  | { type: 'done'; response: AiChatResponse }
+  | { type: 'error'; message: string };
 import { parseRateLimitHeaders } from './utils/rate-limit.util';
 
 const DEFAULT_SYSTEM_PROMPT =
@@ -219,29 +233,46 @@ export class AiService {
 
   private async resolveConfig(
     userId: string,
-    dto: Pick<AiChatDto, 'aiProviderConfigId' | 'provider'>,
-    conversationConfigId?: string | null,
+    dto: Pick<AiChatDto, 'aiModelId' | 'aiProviderConfigId' | 'provider'>,
+    conversationModelId?: string | null,
   ): Promise<DecryptedAiConfig> {
-    if (dto.aiProviderConfigId) {
+    const requestedModelId = dto.aiModelId ?? dto.aiProviderConfigId;
+    if (requestedModelId) {
       return this.aiConfigService.getDecryptedConfigById(
         userId,
-        dto.aiProviderConfigId,
+        requestedModelId,
       );
     }
-    if (!dto.provider && conversationConfigId) {
+    if (!dto.provider && conversationModelId) {
       try {
         return await this.aiConfigService.getDecryptedConfigById(
           userId,
-          conversationConfigId,
+          conversationModelId,
         );
       } catch {
-        // Fall back to user's active config if the saved conversation config was deleted.
+        // Fall back to user's active config if the saved conversation model was deleted.
       }
     }
     return this.aiConfigService.getActiveDecryptedConfig(userId, dto.provider);
   }
 
   async chat(userId: string, dto: AiChatDto): Promise<AiChatResponse> {
+    return this.executeChat(userId, dto);
+  }
+
+  async chatStream(
+    userId: string,
+    dto: AiChatDto,
+    onEvent: (event: AiStreamEvent) => void,
+  ): Promise<AiChatResponse> {
+    return this.executeChat(userId, dto, onEvent);
+  }
+
+  private async executeChat(
+    userId: string,
+    dto: AiChatDto,
+    onEvent?: (event: AiStreamEvent) => void,
+  ): Promise<AiChatResponse> {
     const existingConversation = dto.conversationId
       ? await this.conversationsService.findOne(userId, dto.conversationId)
       : null;
@@ -249,23 +280,25 @@ export class AiService {
     const config = await this.resolveConfig(
       userId,
       dto,
-      existingConversation?.aiProviderConfigId,
+      existingConversation?.aiModelId ?? existingConversation?.aiProviderConfigId,
     );
 
     const conversation = existingConversation
       ? existingConversation
       : await this.conversationsService.create(userId, {
           title: dto.message.trim().slice(0, 80) || 'New Conversation',
-          aiProviderConfigId: config.id,
+          aiProviderConfigId: config.providerConfigId,
+          aiModelId: config.id,
         });
 
     if (
       existingConversation &&
-      dto.aiProviderConfigId &&
-      existingConversation.aiProviderConfigId !== config.id
+      (dto.aiModelId || dto.aiProviderConfigId) &&
+      existingConversation.aiModelId !== config.id
     ) {
       await this.conversationsService.update(userId, conversation.id, {
-        aiProviderConfigId: config.id,
+        aiProviderConfigId: config.providerConfigId,
+        aiModelId: config.id,
       });
     }
 
@@ -307,6 +340,14 @@ export class AiService {
       ...historyMessages,
       { role: 'user', content: dto.message },
     ];
+
+    onEvent?.({
+      type: 'meta',
+      conversationId: conversation.id,
+      aiModelId: config.id,
+      provider: config.provider,
+      model: config.model,
+    });
 
     const systemPrompt = this.buildSystemPrompt(
       dto.systemPrompt,
@@ -352,30 +393,42 @@ export class AiService {
       return this.apiLogsService?.record({
         userId,
         conversationId: conversation.id,
-        aiProviderConfigId: config.id,
+        aiProviderConfigId: config.providerConfigId,
+        aiModelId: config.id,
         provider: config.provider,
         model: config.model,
         ...log,
       });
     };
 
+    const invokeProvider = (tools: LlmToolDefinition[]) => {
+      const payload = {
+        provider: config.provider,
+        model: config.model,
+        apiKey: config.apiKey,
+        baseUrl: config.baseUrl,
+        apiFormat: config.apiFormat,
+        systemPrompt,
+        messages,
+        tools,
+        onLog,
+        ...(onEvent
+          ? {
+              onTextDelta: (delta: string) => {
+                onEvent({ type: 'delta', text: delta });
+              },
+            }
+          : {}),
+      };
+      return onEvent
+        ? callLlmProviderStream(payload, this.fetchFn)
+        : callLlmProvider(payload, this.fetchFn);
+    };
+
     for (let step = 0; step < MAX_TOOL_ITERATIONS; step++) {
       let response;
       try {
-        response = await callLlmProvider(
-          {
-            provider: config.provider,
-            model: config.model,
-            apiKey: config.apiKey,
-            baseUrl: config.baseUrl,
-            apiFormat: config.apiFormat,
-            systemPrompt,
-            messages,
-            tools: toolsEnabled ? PROJECT_TOOLS : [],
-            onLog,
-          },
-          this.fetchFn,
-        );
+        response = await invokeProvider(toolsEnabled ? PROJECT_TOOLS : []);
         if (toolsEnabled && capabilities?.tools === undefined) {
           await persistToolCapability(true);
         }
@@ -388,20 +441,7 @@ export class AiService {
         ) {
           toolsEnabled = false;
           await persistToolCapability(false);
-          response = await callLlmProvider(
-            {
-              provider: config.provider,
-              model: config.model,
-              apiKey: config.apiKey,
-              baseUrl: config.baseUrl,
-              apiFormat: config.apiFormat,
-              systemPrompt,
-              messages,
-              tools: [],
-              onLog,
-            },
-            this.fetchFn,
-          );
+          response = await invokeProvider([]);
         } else {
           throw error;
         }
@@ -420,6 +460,7 @@ export class AiService {
 
       for (const toolCall of response.toolCalls) {
         executedTools.push(toolCall.name);
+        onEvent?.({ type: 'status', tool: toolCall.name });
         const result = await this.executeTool(
           userId,
           toolCall.name,
@@ -446,7 +487,7 @@ export class AiService {
     await this.aiConfigService.touchLastUsed(config.id);
     await this.maybeRefreshSummary(userId, conversation.id, config, false);
 
-    return {
+    const finalResponse: AiChatResponse = {
       conversationId: conversation.id,
       aiProviderConfigId: config.id,
       provider: config.provider,
@@ -454,6 +495,8 @@ export class AiService {
       reply: finalReply,
       executedTools,
     };
+    onEvent?.({ type: 'done', response: finalResponse });
+    return finalResponse;
   }
 
   async refreshConversationSummary(

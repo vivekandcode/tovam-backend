@@ -34,6 +34,9 @@ export class ApiLog {
   @Column({ name: 'ai_provider_config_id', type: 'uuid', nullable: true })
   aiProviderConfigId!: string | null;
 
+  @Column({ name: 'ai_model_id', type: 'uuid', nullable: true })
+  aiModelId!: string | null;
+
   @Column({ type: 'varchar', length: 50 })
   provider!: string;
 
