@@ -14,11 +14,12 @@ import {
 } from './ai-providers.controller';
 import { AiController } from './ai.controller';
 import { AiService } from './ai.service';
+import { AiModel } from './entities/ai-model.entity';
 import { AiProviderConfig } from './entities/ai-provider-config.entity';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([AiProviderConfig]),
+    TypeOrmModule.forFeature([AiProviderConfig, AiModel]),
     ApiLogsModule,
     AuthModule,
     ConversationsModule,

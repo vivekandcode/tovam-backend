@@ -61,6 +61,7 @@ export class ConversationsService {
       title: dto.title.trim(),
       status: ConversationStatus.ACTIVE,
       aiProviderConfigId: dto.aiProviderConfigId ?? null,
+      aiModelId: dto.aiModelId ?? null,
     });
     return this.conversationsRepository.save(conversation);
   }
@@ -75,6 +76,9 @@ export class ConversationsService {
     if (dto.status !== undefined) conversation.status = dto.status;
     if (dto.aiProviderConfigId !== undefined) {
       conversation.aiProviderConfigId = dto.aiProviderConfigId;
+    }
+    if (dto.aiModelId !== undefined) {
+      conversation.aiModelId = dto.aiModelId;
     }
     return this.conversationsRepository.save(conversation);
   }

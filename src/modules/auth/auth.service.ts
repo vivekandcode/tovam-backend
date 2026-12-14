@@ -6,8 +6,9 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
+import { RolesService } from '../roles/roles.service';
 import { User } from '../users/entities/user.entity';
-import { UsersService } from '../users/users.service';
+import { UsersService, UserWithPermissions } from '../users/users.service';
 import {
   ForgotPasswordDto,
   LoginDto,
@@ -23,7 +24,7 @@ import {
 
 export interface AuthResponse {
   accessToken: string;
-  user: User;
+  user: UserWithPermissions;
 }
 
 @Injectable()
@@ -32,18 +33,22 @@ export class AuthService {
 
   constructor(
     private readonly usersService: UsersService,
+    private readonly rolesService: RolesService,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
   ) {}
 
   async register(dto: RegisterDto): Promise<AuthResponse> {
     const passwordHash = await hashPassword(dto.password);
-    const user = await this.usersService.createWithPassword({
+    const defaultRole = await this.rolesService.findDefaultUserRole();
+    const created = await this.usersService.createWithPassword({
       name: dto.name,
       email: dto.email,
       passwordHash,
+      roleId: defaultRole?.id ?? null,
     });
-    const accessToken = await this.signToken(user);
+    const user = await this.usersService.findOneWithPermissions(created.id);
+    const accessToken = await this.signToken(created);
     return { accessToken, user };
   }
 
@@ -58,9 +63,11 @@ export class AuthService {
       throw new UnauthorizedException('Invalid email or password');
     }
 
-    const sanitizedUser = await this.usersService.findOne(user.id);
-    const accessToken = await this.signToken(sanitizedUser);
-    return { accessToken, user: sanitizedUser };
+    const userWithPermissions = await this.usersService.findOneWithPermissions(
+      user.id,
+    );
+    const accessToken = await this.signToken(user);
+    return { accessToken, user: userWithPermissions };
   }
 
   async forgotPassword(dto: ForgotPasswordDto): Promise<{ message: string }> {
@@ -104,8 +111,8 @@ export class AuthService {
     return { message: 'Password has been reset successfully.' };
   }
 
-  async getProfile(userId: string): Promise<User> {
-    return this.usersService.findOne(userId);
+  async getProfile(userId: string): Promise<UserWithPermissions> {
+    return this.usersService.findOneWithPermissions(userId);
   }
 
   private signToken(user: User): Promise<string> {

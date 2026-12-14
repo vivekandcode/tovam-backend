@@ -5,8 +5,25 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { ALL_PERMISSIONS } from '../roles/roles.constants';
 import { CreateUserDto, UpdateUserDto } from './dto/user.dto';
 import { User } from './entities/user.entity';
+
+export interface UserWithPermissions {
+  id: string;
+  name: string;
+  email: string;
+  isActive: boolean;
+  roleId: string | null;
+  role: {
+    id: string;
+    name: string;
+    isRoot: boolean;
+  } | null;
+  permissions: string[];
+  createdAt: Date;
+  updatedAt: Date;
+}
 
 @Injectable()
 export class UsersService {
@@ -84,6 +101,7 @@ export class UsersService {
     name: string;
     email: string;
     passwordHash: string;
+    roleId?: string | null;
   }): Promise<User> {
     const email = input.email.trim().toLowerCase();
     const existing = await this.usersRepository.findOne({ where: { email } });
@@ -96,9 +114,47 @@ export class UsersService {
       email,
       passwordHash: input.passwordHash,
       isActive: true,
+      roleId: input.roleId ?? null,
     });
     const saved = await this.usersRepository.save(user);
     return this.findOne(saved.id);
+  }
+
+  async findOneWithPermissions(id: string): Promise<UserWithPermissions> {
+    const user = await this.usersRepository.findOne({
+      where: { id },
+      relations: {
+        role: {
+          rolePermissions: true,
+        },
+      },
+    });
+    if (!user) {
+      throw new NotFoundException(`User ${id} was not found`);
+    }
+
+    const isRoot = Boolean(user.role?.isRoot);
+    const permissions = isRoot
+      ? [...ALL_PERMISSIONS]
+      : (user.role?.rolePermissions ?? []).map((rp) => rp.permission).sort();
+
+    return {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      isActive: user.isActive,
+      roleId: user.roleId ?? null,
+      role: user.role
+        ? {
+            id: user.role.id,
+            name: user.role.name,
+            isRoot: user.role.isRoot,
+          }
+        : null,
+      permissions,
+      createdAt: user.createdAt,
+      updatedAt: user.updatedAt,
+    };
   }
 
   async setPasswordResetToken(

@@ -9,20 +9,21 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
-  UploadedFile,
+  Res,
   UseGuards,
-  UseInterceptors,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AuthenticatedUser } from '../auth/strategies/jwt.strategy';
 import { AiConfigService } from './ai-config.service';
-import { AiService, UploadedAudioFile } from './ai.service';
+import { AiService, AiStreamEvent } from './ai.service';
 import { AiChatDto } from './dto/ai-chat.dto';
 import {
-  CreateAiConfigDto,
-  UpdateAiConfigDto,
+  CreateProviderConnectionDto,
+  ReorderAiConfigsDto,
+  UpdateAiModelDto,
+  UpdateProviderConnectionDto,
 } from './dto/ai-config.dto';
 
 @Controller('ai')
@@ -33,43 +34,117 @@ export class AiController {
     private readonly aiService: AiService,
   ) {}
 
+  // --- Provider Connections (1 Provider -> Many Models) ---
+  @Get('providers')
+  listProviders(@CurrentUser() user: AuthenticatedUser) {
+    return this.aiConfigService.findAllProviders(user.id);
+  }
+
+  @Get('providers/:id')
+  getProvider(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.aiConfigService.findOneProvider(user.id, id);
+  }
+
+  @Post('providers')
+  createProvider(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: CreateProviderConnectionDto,
+  ) {
+    return this.aiConfigService.createProvider(user.id, dto);
+  }
+
+  @Patch('providers/:id')
+  updateProvider(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: UpdateProviderConnectionDto,
+  ) {
+    return this.aiConfigService.updateProvider(user.id, id, dto);
+  }
+
+  @Delete('providers/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  removeProvider(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.aiConfigService.removeProvider(user.id, id);
+  }
+
+  @Post('providers/:id/discover-models')
+  @HttpCode(HttpStatus.OK)
+  discoverProviderModels(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.aiConfigService.discoverModelsForProvider(user.id, id);
+  }
+
+  // --- Individual Models & Fallback Chain ---
+  @Get('models')
+  listModels(@CurrentUser() user: AuthenticatedUser) {
+    return this.aiConfigService.findAllModels(user.id);
+  }
+
+  @Get('models/:id')
+  getModel(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.aiConfigService.findOneModel(user.id, id);
+  }
+
+  @Patch('models/reorder')
+  reorderModels(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: ReorderAiConfigsDto,
+  ) {
+    return this.aiConfigService.reorderModels(user.id, dto.orderedIds);
+  }
+
+  @Patch('models/:id')
+  updateModel(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: UpdateAiModelDto,
+  ) {
+    return this.aiConfigService.updateModel(user.id, id, dto);
+  }
+
+  @Post('models/:id/activate')
+  @HttpCode(HttpStatus.OK)
+  activateModel(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.aiConfigService.activateModel(user.id, id);
+  }
+
+  @Post('models/:id/refresh-quota')
+  @HttpCode(HttpStatus.OK)
+  refreshModelQuota(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.aiConfigService.refreshQuota(user.id, id);
+  }
+
+  @Delete('models/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  removeModel(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.aiConfigService.removeModel(user.id, id);
+  }
+
+  // --- Backwards-compatible /ai/config aliases ---
   @Get('config')
   listConfigs(@CurrentUser() user: AuthenticatedUser) {
-    return this.aiConfigService.findAll(user.id);
-  }
-
-  @Get('config/:id')
-  getConfig(
-    @CurrentUser() user: AuthenticatedUser,
-    @Param('id', new ParseUUIDPipe()) id: string,
-  ) {
-    return this.aiConfigService.findOne(user.id, id);
-  }
-
-  @Post('config')
-  createConfig(
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: CreateAiConfigDto,
-  ) {
-    return this.aiConfigService.create(user.id, dto);
-  }
-
-  @Patch('config/:id')
-  updateConfig(
-    @CurrentUser() user: AuthenticatedUser,
-    @Param('id', new ParseUUIDPipe()) id: string,
-    @Body() dto: UpdateAiConfigDto,
-  ) {
-    return this.aiConfigService.update(user.id, id, dto);
-  }
-
-  @Post('config/:id/activate')
-  @HttpCode(HttpStatus.OK)
-  activateConfig(
-    @CurrentUser() user: AuthenticatedUser,
-    @Param('id', new ParseUUIDPipe()) id: string,
-  ) {
-    return this.aiConfigService.activate(user.id, id);
+    return this.aiConfigService.findAllModels(user.id);
   }
 
   @Post('config/:id/refresh-quota')
@@ -81,48 +156,40 @@ export class AiController {
     return this.aiConfigService.refreshQuota(user.id, id);
   }
 
-  @Delete('config/:id')
-  @HttpCode(HttpStatus.NO_CONTENT)
-  removeConfig(
-    @CurrentUser() user: AuthenticatedUser,
-    @Param('id', new ParseUUIDPipe()) id: string,
-  ) {
-    return this.aiConfigService.remove(user.id, id);
-  }
-
   @Post('chat')
   @HttpCode(HttpStatus.OK)
   chat(@CurrentUser() user: AuthenticatedUser, @Body() dto: AiChatDto) {
     return this.aiService.chat(user.id, dto);
   }
 
-  @Post('transcribe')
-  @HttpCode(HttpStatus.OK)
-  @UseInterceptors(
-    FileInterceptor('audio', {
-      limits: { fileSize: 25 * 1024 * 1024 },
-    }),
-  )
-  transcribe(
+  @Post('chat/stream')
+  async chatStream(
     @CurrentUser() user: AuthenticatedUser,
-    @UploadedFile() file: UploadedAudioFile | undefined,
-    @Body('aiProviderConfigId') aiProviderConfigId?: string,
-    @Body('provider') provider?: string,
+    @Body() dto: AiChatDto,
+    @Res() res: Response,
   ) {
-    return this.aiService.transcribeAudio(
-      user.id,
-      file,
-      aiProviderConfigId,
-      provider,
-    );
-  }
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
 
-  @Post('conversations/:id/summarize')
-  @HttpCode(HttpStatus.OK)
-  summarizeConversation(
-    @CurrentUser() user: AuthenticatedUser,
-    @Param('id', new ParseUUIDPipe()) id: string,
-  ) {
-    return this.aiService.refreshConversationSummary(user.id, id);
+    const writeEvent = (event: AiStreamEvent) => {
+      if (!res.writableEnded) {
+        res.write(`data: ${JSON.stringify(event)}\n\n`);
+      }
+    };
+
+    try {
+      await this.aiService.chatStream(user.id, dto, writeEvent);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Assistant streaming failed';
+      writeEvent({ type: 'error', message });
+    } finally {
+      if (!res.writableEnded) {
+        res.end();
+      }
+    }
   }
 }

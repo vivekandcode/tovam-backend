@@ -9,6 +9,7 @@ export interface RecordApiLogInput {
   userId: string;
   conversationId?: string | null;
   aiProviderConfigId?: string | null;
+  aiModelId?: string | null;
   provider: string;
   model?: string | null;
   method: string;
@@ -45,6 +46,7 @@ export class ApiLogsService {
         userId: input.userId,
         conversationId: input.conversationId ?? null,
         aiProviderConfigId: input.aiProviderConfigId ?? null,
+        aiModelId: input.aiModelId ?? null,
         provider: input.provider,
         model: input.model ?? null,
         method: input.method.toUpperCase().slice(0, 16),

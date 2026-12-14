@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { AiConfigService } from './ai-config.service';
 import { AiService } from './ai.service';
+import { AiModel } from './entities/ai-model.entity';
 import {
   AiApiFormat,
   AiProvider,
@@ -33,24 +34,88 @@ describe('secret-crypto.util', () => {
 });
 
 describe('AiConfigService', () => {
-  function createServiceWithStore(store: AiProviderConfig[]) {
-    const fakeRepo = {
+  function createServiceWithStores(
+    providerStore: AiProviderConfig[],
+    modelStore: AiModel[],
+  ) {
+    const fakeProviderRepo = {
       find: async ({ where }: any = {}) =>
-        store.filter((item) => !where?.userId || item.userId === where.userId),
+        providerStore
+          .filter((item) => !where?.userId || item.userId === where.userId)
+          .map((p) => ({
+            ...p,
+            models: modelStore.filter((m) => m.providerConfigId === p.id),
+          })),
       findOne: async ({ where }: any) => {
-        return (
-          store.find((item) => {
+        const found =
+          providerStore.find((item) => {
             if (where?.id && item.id !== where.id) return false;
             if (where?.userId && item.userId !== where.userId) return false;
-            if (where?.provider && item.provider !== where.provider) return false;
-            if (where?.isActive !== undefined && item.isActive !== where.isActive)
+            return true;
+          }) ?? null;
+        if (!found) return null;
+        return {
+          ...found,
+          models: modelStore.filter((m) => m.providerConfigId === found.id),
+        };
+      },
+      create: (data: Partial<AiProviderConfig>) => ({
+        id: `cfg-${providerStore.length + 1}`,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        ...data,
+      }),
+      save: async (entity: AiProviderConfig) => {
+        const idx = providerStore.findIndex((p) => p.id === entity.id);
+        if (idx >= 0) providerStore[idx] = entity;
+        else providerStore.push(entity);
+        return entity;
+      },
+      update: async () => undefined,
+      remove: async (entity: AiProviderConfig) => {
+        const idx = providerStore.findIndex((p) => p.id === entity.id);
+        if (idx >= 0) providerStore.splice(idx, 1);
+      },
+    };
+
+    let modelSeq = 1;
+    const fakeModelRepo = {
+      find: async ({ where }: any = {}) =>
+        modelStore
+          .filter((m) => {
+            if (where?.userId && m.userId !== where.userId) return false;
+            if (
+              where?.providerConfigId &&
+              m.providerConfigId !== where.providerConfigId
+            )
+              return false;
+            if (where?.isEnabled !== undefined && m.isEnabled !== where.isEnabled)
               return false;
             return true;
-          }) ?? null
-        );
+          })
+          .map((m) => ({
+            ...m,
+            providerConfig:
+              providerStore.find((p) => p.id === m.providerConfigId) ??
+              m.providerConfig,
+          })),
+      findOne: async ({ where }: any) => {
+        const found =
+          modelStore.find((m) => {
+            if (where?.id && m.id !== where.id) return false;
+            if (where?.userId && m.userId !== where.userId) return false;
+            return true;
+          }) ?? null;
+        if (!found) return null;
+        return {
+          ...found,
+          providerConfig:
+            providerStore.find((p) => p.id === found.providerConfigId) ??
+            found.providerConfig,
+        };
       },
       update: async (criteria: any, partial: any) => {
-        for (const item of store) {
+        for (const item of modelStore) {
           const matchesId = criteria.id === undefined || item.id === criteria.id;
           const matchesUser =
             criteria.userId === undefined || item.userId === criteria.userId;
@@ -61,127 +126,87 @@ describe('AiConfigService', () => {
           }
         }
       },
-      create: (data: Partial<AiProviderConfig>) => ({
-        id: `cfg-${store.length + 1}`,
+      create: (data: Partial<AiModel>) => ({
+        id: `mdl-${modelSeq++}`,
         createdAt: new Date(),
         updatedAt: new Date(),
         ...data,
       }),
-      save: async (entity: AiProviderConfig) => {
-        store.push(entity);
-        return entity;
+      save: async (entityOrList: AiModel | AiModel[]) => {
+        const items = Array.isArray(entityOrList) ? entityOrList : [entityOrList];
+        for (const entity of items) {
+          const idx = modelStore.findIndex((m) => m.id === entity.id);
+          if (idx >= 0) modelStore[idx] = entity;
+          else modelStore.push(entity);
+        }
+        return entityOrList;
+      },
+      remove: async (entityOrList: AiModel | AiModel[]) => {
+        const items = Array.isArray(entityOrList) ? entityOrList : [entityOrList];
+        for (const entity of items) {
+          const idx = modelStore.findIndex((m) => m.id === entity.id);
+          if (idx >= 0) modelStore.splice(idx, 1);
+        }
       },
     };
 
     const fakeDataSource = {
       transaction: async (cb: (manager: any) => Promise<any>) =>
-        cb({ getRepository: () => fakeRepo }),
+        cb({
+          getRepository: (entity: any) =>
+            entity === AiProviderConfig ? fakeProviderRepo : fakeModelRepo,
+        }),
     };
 
     const fakeConfigService = {
-      get: (key: string) => (key === 'AI_ENCRYPTION_KEY' ? TEST_MASTER_KEY : undefined),
+      get: (key: string) =>
+        key === 'AI_ENCRYPTION_KEY' ? TEST_MASTER_KEY : undefined,
     };
 
     const fakeUsersService = {
-      findOne: async (id: string) => ({ id, name: 'Test User', email: `${id}@example.com` }),
+      findOne: async (id: string) => ({
+        id,
+        name: 'Test User',
+        email: `${id}@example.com`,
+      }),
     };
 
     return new AiConfigService(
-      fakeRepo as any,
+      fakeProviderRepo as any,
+      fakeModelRepo as any,
       fakeDataSource as any,
       fakeConfigService as any,
       fakeUsersService as any,
     );
   }
 
-  it('scopes active configs per user and never affects other users', async () => {
-    const store: AiProviderConfig[] = [
-      {
-        id: 'old-a',
-        userId: USER_A,
-        user: undefined as any,
-        provider: AiProvider.OPENAI,
-        label: 'Old A',
-        model: 'gpt-4o-mini',
-        baseUrl: null,
-        apiFormat: AiApiFormat.OPENAI_COMPATIBLE,
-        encryptedApiKey: encryptSecret('sk-old-a-11111111', TEST_MASTER_KEY),
-        keyHint: '****1111',
-        isActive: true,
-        capabilities: null,
-        quotaSnapshot: null,
-        quotaUpdatedAt: null,
-        lastUsedAt: null,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-      {
-        id: 'active-b',
-        userId: USER_B,
-        user: undefined as any,
-        provider: AiProvider.OPENAI,
-        label: 'Active B',
-        model: 'gpt-4o-mini',
-        baseUrl: null,
-        apiFormat: AiApiFormat.OPENAI_COMPATIBLE,
-        encryptedApiKey: encryptSecret('sk-user-b-22222222', TEST_MASTER_KEY),
-        keyHint: '****2222',
-        isActive: true,
-        capabilities: null,
-        quotaSnapshot: null,
-        quotaUpdatedAt: null,
-        lastUsedAt: null,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-    ];
+  it('creates one provider with multiple models and scopes per user', async () => {
+    const providerStore: AiProviderConfig[] = [];
+    const modelStore: AiModel[] = [];
+    const service = createServiceWithStores(providerStore, modelStore);
 
-    const service = createServiceWithStore(store);
-
-    const created = await service.create(USER_A, {
-      provider: AiProvider.GEMINI,
-      model: 'gemini-2.5-flash',
-      apiKey: 'AIza-secret-9876',
-      label: 'Primary Gemini',
-      isActive: true,
+    const created = await service.createProvider(USER_A, {
+      provider: AiProvider.GROQ,
+      label: 'Free Groq',
+      apiKey: 'gsk-secret-key-9876',
+      models: [
+        { model: 'llama-3.3-70b-versatile', displayName: 'Llama 3.3 70B' },
+        { model: 'allam-2-7b', displayName: 'Allam 2 7B' },
+      ],
     });
 
     assert.equal(created.userId, USER_A);
-    assert.equal(created.provider, AiProvider.GEMINI);
+    assert.equal(created.provider, AiProvider.GROQ);
     assert.equal(created.keyHint, '****9876');
-    assert.equal(created.isActive, true);
+    assert.equal(created.models.length, 2);
+    assert.equal(created.models[0].isActive, true);
+    assert.equal(created.models[0].priority, 0);
+    assert.equal(created.models[1].priority, 1);
     assert.equal('encryptedApiKey' in created, false);
-    assert.equal(store[0].isActive, false);
-    assert.equal(store[1].isActive, true);
 
     const activeA = await service.getActiveDecryptedConfig(USER_A);
-    assert.equal(activeA.apiKey, 'AIza-secret-9876');
-  });
-
-  it('blocks users who have not configured an API key', async () => {
-    const store: AiProviderConfig[] = [
-      {
-        id: 'active-a',
-        userId: USER_A,
-        user: undefined as any,
-        provider: AiProvider.OPENAI,
-        label: 'Active A',
-        model: 'gpt-4o-mini',
-        baseUrl: null,
-        apiFormat: AiApiFormat.OPENAI_COMPATIBLE,
-        encryptedApiKey: encryptSecret('sk-user-a-11111111', TEST_MASTER_KEY),
-        keyHint: '****1111',
-        isActive: true,
-        capabilities: null,
-        quotaSnapshot: null,
-        quotaUpdatedAt: null,
-        lastUsedAt: null,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-    ];
-
-    const service = createServiceWithStore(store);
+    assert.equal(activeA.apiKey, 'gsk-secret-key-9876');
+    assert.equal(activeA.model, 'llama-3.3-70b-versatile');
 
     await assert.rejects(
       () => service.getActiveDecryptedConfig(USER_B),
@@ -189,20 +214,55 @@ describe('AiConfigService', () => {
     );
   });
 
-  it('persists capabilities and resets them when model changes', async () => {
-    const store: AiProviderConfig[] = [
+  it('reorders fallback chain priorities across models', async () => {
+    const providerStore: AiProviderConfig[] = [
       {
-        id: 'cfg-cap',
+        id: 'cfg-1',
         userId: USER_A,
         user: undefined as any,
-        provider: AiProvider.OPENAI,
-        label: 'Cap Test',
-        model: 'legacy-model',
+        provider: AiProvider.GROQ,
+        label: 'Groq',
         baseUrl: null,
         apiFormat: AiApiFormat.OPENAI_COMPATIBLE,
-        encryptedApiKey: encryptSecret('sk-user-a-11111111', TEST_MASTER_KEY),
+        encryptedApiKey: encryptSecret('gsk-secret-11111111', TEST_MASTER_KEY),
         keyHint: '****1111',
+        isEnabled: true,
+        quotaSnapshot: null,
+        quotaUpdatedAt: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    ];
+    const modelStore: AiModel[] = [
+      {
+        id: 'mdl-1',
+        userId: USER_A,
+        user: undefined as any,
+        providerConfigId: 'cfg-1',
+        providerConfig: providerStore[0],
+        model: 'model-a',
+        displayName: 'Model A',
         isActive: true,
+        isEnabled: true,
+        priority: 0,
+        capabilities: null,
+        quotaSnapshot: null,
+        quotaUpdatedAt: null,
+        lastUsedAt: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+      {
+        id: 'mdl-2',
+        userId: USER_A,
+        user: undefined as any,
+        providerConfigId: 'cfg-1',
+        providerConfig: providerStore[0],
+        model: 'model-b',
+        displayName: 'Model B',
+        isActive: false,
+        isEnabled: true,
+        priority: 1,
         capabilities: null,
         quotaSnapshot: null,
         quotaUpdatedAt: null,
@@ -212,15 +272,10 @@ describe('AiConfigService', () => {
       },
     ];
 
-    const service = createServiceWithStore(store);
-
-    await service.updateCapabilities('cfg-cap', { tools: false });
-    assert.deepEqual(store[0].capabilities, { tools: false });
-
-    const updated = await service.update(USER_A, 'cfg-cap', {
-      model: 'gpt-4o-mini',
-    });
-    assert.equal(updated.capabilities, null);
+    const service = createServiceWithStores(providerStore, modelStore);
+    await service.reorderModels(USER_A, ['mdl-2', 'mdl-1']);
+    assert.equal(modelStore.find((m) => m.id === 'mdl-2')?.priority, 0);
+    assert.equal(modelStore.find((m) => m.id === 'mdl-1')?.priority, 1);
   });
 });
 
@@ -246,6 +301,7 @@ describe('AiService', () => {
         requestedUserId = userId;
         return {
           id: configId,
+          providerConfigId: 'prov-1',
           userId,
           provider: AiProvider.OPENAI,
           model: 'custom-free-model',
@@ -262,11 +318,11 @@ describe('AiService', () => {
     const persistedMessages: any[] = [];
     let updatedConvConfigId: string | null = null;
     const fakeConversationsService = {
-      findOne: async () => ({ id: 'conv-1', aiProviderConfigId: 'cfg-1' }),
-      create: async () => ({ id: 'conv-1', aiProviderConfigId: 'cfg-1' }),
+      findOne: async () => ({ id: 'conv-1', aiModelId: 'cfg-1', aiProviderConfigId: 'prov-1' }),
+      create: async () => ({ id: 'conv-1', aiModelId: 'cfg-1', aiProviderConfigId: 'prov-1' }),
       update: async (_u: string, _id: string, dto: any) => {
-        updatedConvConfigId = dto.aiProviderConfigId ?? null;
-        return { id: 'conv-1', aiProviderConfigId: updatedConvConfigId };
+        updatedConvConfigId = dto.aiModelId ?? dto.aiProviderConfigId ?? null;
+        return { id: 'conv-1', aiModelId: updatedConvConfigId, aiProviderConfigId: dto.aiProviderConfigId ?? null };
       },
       getSummary: async () => null,
       getRecentMessages: async () => [],
@@ -453,5 +509,81 @@ describe('AiService', () => {
     assert.equal(second.reply, 'Plain text reply');
     assert.equal(sentToolCounts.length, 3);
     assert.equal(sentToolCounts[2], 0);
+  });
+
+  it('streams incremental text deltas and final response via chatStream', async () => {
+    const fakeAiConfigService = {
+      getActiveDecryptedConfig: async (userId: string) => ({
+        id: 'cfg-stream',
+        providerConfigId: 'prov-stream',
+        userId,
+        provider: AiProvider.OPENAI,
+        model: 'gpt-4o-mini',
+        baseUrl: 'https://api.openai.com/v1',
+        apiFormat: AiApiFormat.OPENAI_COMPATIBLE,
+        apiKey: 'sk-stream-key',
+        capabilities: { tools: false },
+      }),
+      touchLastUsed: async () => undefined,
+    };
+
+    const fakeConversationsService = {
+      create: async () => ({
+        id: 'conv-stream',
+        aiModelId: 'cfg-stream',
+        aiProviderConfigId: 'prov-stream',
+      }),
+      getSummary: async () => null,
+      getRecentMessages: async () => [],
+      getMessagesForSummarization: async () => [],
+      addMessage: async (msg: any) => ({ id: 'msg-1', ...msg }),
+    };
+
+    const fakeUserMemoriesService = {
+      findActiveForPrompt: async () => [],
+    };
+
+    const encoder = new TextEncoder();
+    const sseBody = new ReadableStream({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode('data: {"choices":[{"delta":{"content":"Hello "}}]}\n\n'),
+        );
+        controller.enqueue(
+          encoder.encode('data: {"choices":[{"delta":{"content":"world!"}}]}\n\n'),
+        );
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        controller.close();
+      },
+    });
+
+    const mockFetch: typeof fetch = async () =>
+      new Response(sseBody, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+
+    const aiService = new AiService(
+      fakeAiConfigService as any,
+      { findAll: async () => [] } as any,
+      fakeConversationsService as any,
+      fakeUserMemoriesService as any,
+    );
+    aiService.setFetchForTesting(mockFetch);
+
+    const events: any[] = [];
+    const final = await aiService.chatStream(
+      USER_A,
+      { message: 'Say hello' },
+      (event) => events.push(event),
+    );
+
+    assert.equal(final.reply, 'Hello world!');
+    assert.deepEqual(
+      events.map((e) => e.type),
+      ['meta', 'delta', 'delta', 'done'],
+    );
+    assert.equal(events[1].text, 'Hello ');
+    assert.equal(events[2].text, 'world!');
   });
 });
