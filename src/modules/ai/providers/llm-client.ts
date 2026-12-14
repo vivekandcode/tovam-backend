@@ -34,6 +34,8 @@ export interface LlmHttpLog {
   errorMessage: string | null;
 }
 
+export const DEFAULT_LLM_RESPONSE_TIMEOUT_MS = 10_000;
+
 export interface LlmCompletionRequest {
   provider: AiProvider;
   model: string;
@@ -45,6 +47,7 @@ export interface LlmCompletionRequest {
   tools: LlmToolDefinition[];
   onLog?: (log: LlmHttpLog) => unknown | Promise<unknown>;
   onTextDelta?: (delta: string) => void | Promise<void>;
+  timeoutMs?: number;
 }
 
 export interface LlmCompletionResponse {
@@ -86,6 +89,25 @@ export async function callLlmProviderStream(
   return callOpenAiStream(req, fetchFn);
 }
 
+function createTimeoutController(timeoutMs: number) {
+  const controller = new AbortController();
+  let timedOut = false;
+  const effectiveMs = timeoutMs > 0 ? timeoutMs : DEFAULT_LLM_RESPONSE_TIMEOUT_MS;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(
+      new Error(`Provider request timed out after ${effectiveMs}ms`),
+    );
+  }, effectiveMs);
+
+  return {
+    signal: controller.signal,
+    clear: () => clearTimeout(timer),
+    isTimedOut: () => timedOut,
+    timeoutMessage: `Provider request timed out after ${effectiveMs}ms`,
+  };
+}
+
 async function openLoggedStreamFetch(
   url: string,
   headers: Record<string, string>,
@@ -93,18 +115,30 @@ async function openLoggedStreamFetch(
   providerLabel: string,
   fetchFn: FetchLike,
   onLog?: (log: LlmHttpLog) => unknown | Promise<unknown>,
-): Promise<{ res: Response; startedAt: number }> {
+  timeoutMs = DEFAULT_LLM_RESPONSE_TIMEOUT_MS,
+): Promise<{
+  res: Response;
+  startedAt: number;
+  timeout: ReturnType<typeof createTimeoutController>;
+}> {
   const startedAt = Date.now();
+  const timeout = createTimeoutController(timeoutMs);
   let res: Response;
   try {
     res = await fetchFn(url, {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
+      signal: timeout.signal,
     });
   } catch (error) {
+    timeout.clear();
     const durationMs = Date.now() - startedAt;
-    const errMsg = error instanceof Error ? error.message : String(error);
+    const errMsg = timeout.isTimedOut()
+      ? timeout.timeoutMessage
+      : error instanceof Error
+        ? error.message
+        : String(error);
     await onLog?.({
       method: 'POST',
       endpoint: url,
@@ -117,10 +151,14 @@ async function openLoggedStreamFetch(
       isSuccess: false,
       errorMessage: errMsg,
     });
+    if (timeout.isTimedOut()) {
+      throw new BadGatewayException(`${providerLabel} API error: ${errMsg}`);
+    }
     throw error;
   }
 
   if (!res.ok) {
+    timeout.clear();
     const durationMs = Date.now() - startedAt;
     const text = await res.text().catch(() => '');
     let data: any;
@@ -149,19 +187,22 @@ async function openLoggedStreamFetch(
     throw new BadGatewayException(`${providerLabel} API error: ${errorMessage}`);
   }
 
-  return { res, startedAt };
+  return { res, startedAt, timeout };
 }
 
 async function consumeSseJsonStream(
   res: Response,
   onData: (payload: any) => void | Promise<void>,
+  timeout?: ReturnType<typeof createTimeoutController>,
 ): Promise<void> {
   if (!res.body) {
+    timeout?.clear();
     return;
   }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  let clearedOnFirstChunk = false;
 
   const processLine = async (rawLine: string) => {
     const line = rawLine.trim();
@@ -176,18 +217,50 @@ async function consumeSseJsonStream(
     }
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split(/\r?\n/);
-    buffer = lines.pop() ?? '';
-    for (const line of lines) {
-      await processLine(line);
+  const readWithAbort = (): Promise<ReadableStreamReadResult<Uint8Array>> => {
+    if (!timeout) return reader.read();
+    if (timeout.signal.aborted) {
+      return Promise.reject(new Error(timeout.timeoutMessage));
     }
-  }
-  if (buffer.trim()) {
-    await processLine(buffer);
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        void reader.cancel().catch(() => undefined);
+        reject(new Error(timeout.timeoutMessage));
+      };
+      timeout.signal.addEventListener('abort', onAbort, { once: true });
+      reader.read().then(
+        (result) => {
+          timeout.signal.removeEventListener('abort', onAbort);
+          resolve(result);
+        },
+        (err) => {
+          timeout.signal.removeEventListener('abort', onAbort);
+          reject(err);
+        },
+      );
+    });
+  };
+
+  try {
+    while (true) {
+      const { done, value } = await readWithAbort();
+      if (!clearedOnFirstChunk) {
+        clearedOnFirstChunk = true;
+        timeout?.clear();
+      }
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        await processLine(line);
+      }
+    }
+    if (buffer.trim()) {
+      await processLine(buffer);
+    }
+  } finally {
+    timeout?.clear();
   }
 }
 
@@ -198,18 +271,28 @@ async function executeLoggedJsonFetch(
   providerLabel: string,
   fetchFn: FetchLike,
   onLog?: (log: LlmHttpLog) => unknown | Promise<unknown>,
+  timeoutMs = DEFAULT_LLM_RESPONSE_TIMEOUT_MS,
 ): Promise<any> {
   const startedAt = Date.now();
+  const timeout = createTimeoutController(timeoutMs);
   let res: Response;
+  let text: string;
   try {
     res = await fetchFn(url, {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
+      signal: timeout.signal,
     });
+    text = await res.text();
   } catch (error) {
+    timeout.clear();
     const durationMs = Date.now() - startedAt;
-    const errMsg = error instanceof Error ? error.message : String(error);
+    const errMsg = timeout.isTimedOut()
+      ? timeout.timeoutMessage
+      : error instanceof Error
+        ? error.message
+        : String(error);
     await onLog?.({
       method: 'POST',
       endpoint: url,
@@ -222,11 +305,15 @@ async function executeLoggedJsonFetch(
       isSuccess: false,
       errorMessage: errMsg,
     });
+    if (timeout.isTimedOut()) {
+      throw new BadGatewayException(`${providerLabel} API error: ${errMsg}`);
+    }
     throw error;
+  } finally {
+    timeout.clear();
   }
 
   const durationMs = Date.now() - startedAt;
-  const text = await res.text();
   let data: any;
   try {
     data = text ? JSON.parse(text) : {};
@@ -328,6 +415,7 @@ async function callOpenAi(
     'OpenAI',
     fetchFn,
     req.onLog,
+    req.timeoutMs,
   );
   const choice = data?.choices?.[0]?.message;
   const toolCalls: LlmToolCall[] = (choice?.tool_calls ?? []).map((tc: any) => ({
@@ -347,13 +435,14 @@ async function callOpenAiStream(
   fetchFn: FetchLike,
 ): Promise<LlmCompletionResponse> {
   const { url, headers, body } = buildOpenAiPayload(req, true);
-  const { res, startedAt } = await openLoggedStreamFetch(
+  const { res, startedAt, timeout } = await openLoggedStreamFetch(
     url,
     headers,
     body,
     'OpenAI',
     fetchFn,
     req.onLog,
+    req.timeoutMs,
   );
 
   let text = '';
@@ -362,7 +451,9 @@ async function callOpenAiStream(
     { id: string; name: string; argumentsRaw: string }
   >();
 
-  await consumeSseJsonStream(res, async (chunk) => {
+  await consumeSseJsonStream(
+    res,
+    async (chunk) => {
     const delta = chunk?.choices?.[0]?.delta;
     if (!delta) return;
     if (typeof delta.content === 'string' && delta.content.length > 0) {
@@ -385,7 +476,9 @@ async function callOpenAiStream(
         toolCallMap.set(idx, current);
       }
     }
-  });
+    },
+    timeout,
+  );
 
   const toolCalls: LlmToolCall[] = Array.from(toolCallMap.entries())
     .sort(([a], [b]) => a - b)
@@ -468,6 +561,7 @@ async function callGemini(
     'Gemini',
     fetchFn,
     req.onLog,
+    req.timeoutMs,
   );
   const parts: any[] = data?.candidates?.[0]?.content?.parts ?? [];
   const textParts: string[] = [];
@@ -498,19 +592,22 @@ async function callGeminiStream(
 ): Promise<LlmCompletionResponse> {
   const { headers, body } = buildGeminiPayload(req);
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(req.model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(req.apiKey)}`;
-  const { res, startedAt } = await openLoggedStreamFetch(
+  const { res, startedAt, timeout } = await openLoggedStreamFetch(
     url,
     headers,
     body,
     'Gemini',
     fetchFn,
     req.onLog,
+    req.timeoutMs,
   );
 
   let text = '';
   const toolCalls: LlmToolCall[] = [];
 
-  await consumeSseJsonStream(res, async (chunk) => {
+  await consumeSseJsonStream(
+    res,
+    async (chunk) => {
     const parts: any[] = chunk?.candidates?.[0]?.content?.parts ?? [];
     for (const part of parts) {
       if (typeof part.text === 'string' && part.text.length > 0) {
@@ -525,7 +622,9 @@ async function callGeminiStream(
         });
       }
     }
-  });
+    },
+    timeout,
+  );
 
   await req.onLog?.({
     method: 'POST',
@@ -615,6 +714,7 @@ async function callAnthropic(
     'Anthropic',
     fetchFn,
     req.onLog,
+    req.timeoutMs,
   );
   const blocks: any[] = data?.content ?? [];
   const textParts: string[] = [];
@@ -644,13 +744,14 @@ async function callAnthropicStream(
   fetchFn: FetchLike,
 ): Promise<LlmCompletionResponse> {
   const { url, headers, body } = buildAnthropicPayload(req, true);
-  const { res, startedAt } = await openLoggedStreamFetch(
+  const { res, startedAt, timeout } = await openLoggedStreamFetch(
     url,
     headers,
     body,
     'Anthropic',
     fetchFn,
     req.onLog,
+    req.timeoutMs,
   );
 
   let text = '';
@@ -660,7 +761,9 @@ async function callAnthropicStream(
   >();
   const toolCalls: LlmToolCall[] = [];
 
-  await consumeSseJsonStream(res, async (event) => {
+  await consumeSseJsonStream(
+    res,
+    async (event) => {
     if (
       event?.type === 'content_block_start' &&
       event.content_block?.type === 'tool_use'
@@ -704,7 +807,9 @@ async function callAnthropicStream(
         activeToolBlocks.delete(idx);
       }
     }
-  });
+    },
+    timeout,
+  );
 
   await req.onLog?.({
     method: 'POST',

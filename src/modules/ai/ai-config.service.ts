@@ -499,31 +499,7 @@ export class AiConfigService {
     await this.modelRepository.remove(model);
   }
 
-  async getActiveDecryptedConfig(
-    userId: string,
-    provider?: AiProvider,
-  ): Promise<DecryptedAiConfig> {
-    await this.usersService.findOne(userId);
-
-    const models = await this.modelRepository.find({
-      where: { userId, isEnabled: true },
-      relations: { providerConfig: true },
-      order: { isActive: 'DESC', priority: 'ASC', createdAt: 'ASC' },
-    });
-
-    const eligible = models.filter((m) => m.providerConfig?.isEnabled !== false);
-    const chosen = provider
-      ? eligible.find((m) => m.providerConfig?.provider === provider)
-      : eligible.find((m) => m.isActive) ?? eligible[0];
-
-    if (!chosen || !chosen.providerConfig) {
-      throw new ForbiddenException(
-        provider
-          ? `No enabled model configured for provider "${provider}". Please add a provider and model first.`
-          : 'No enabled AI model configured for this user. Please add an LLM provider and select a model first.',
-      );
-    }
-
+  private toDecryptedConfig(chosen: AiModel): DecryptedAiConfig {
     const cfg = chosen.providerConfig;
     const apiKey = cfg.encryptedApiKey
       ? decryptSecret(cfg.encryptedApiKey, this.getMasterKey())
@@ -540,6 +516,86 @@ export class AiConfigService {
       apiKey,
       capabilities: chosen.capabilities ?? null,
     };
+  }
+
+  async getFallbackQueueConfigs(
+    userId: string,
+    preferredModelId?: string,
+    provider?: AiProvider,
+  ): Promise<DecryptedAiConfig[]> {
+    await this.usersService.findOne(userId);
+
+    let preferredModel: AiModel | null = null;
+    if (preferredModelId) {
+      preferredModel = await this.modelRepository.findOne({
+        where: { id: preferredModelId, userId },
+        relations: { providerConfig: true },
+      });
+      if (!preferredModel || !preferredModel.providerConfig) {
+        throw new ForbiddenException(
+          `AI model ${preferredModelId} was not found for this user`,
+        );
+      }
+    }
+
+    const models = await this.modelRepository.find({
+      where: { userId, isEnabled: true },
+      relations: { providerConfig: true },
+      order: { priority: 'ASC', createdAt: 'ASC' },
+    });
+
+    const eligible = models.filter((m) => m.providerConfig?.isEnabled !== false);
+    const filtered = provider
+      ? eligible.filter((m) => m.providerConfig?.provider === provider)
+      : eligible;
+
+    const ordered: AiModel[] = [];
+    if (preferredModel) {
+      ordered.push(preferredModel);
+    }
+    for (const model of filtered) {
+      if (!preferredModel || model.id !== preferredModel.id) {
+        ordered.push(model);
+      }
+    }
+
+    if (ordered.length === 0) {
+      throw new ForbiddenException(
+        provider
+          ? `No enabled model configured for provider "${provider}". Please add a provider and model first.`
+          : 'No enabled AI model configured for this user. Please add an LLM provider and select a model first.',
+      );
+    }
+
+    return ordered.map((m) => this.toDecryptedConfig(m));
+  }
+
+  async getActiveDecryptedConfig(
+    userId: string,
+    provider?: AiProvider,
+  ): Promise<DecryptedAiConfig> {
+    await this.usersService.findOne(userId);
+
+    const models = await this.modelRepository.find({
+      where: { userId, isEnabled: true },
+      relations: { providerConfig: true },
+      order: { priority: 'ASC', createdAt: 'ASC' },
+    });
+
+    const eligible = models.filter((m) => m.providerConfig?.isEnabled !== false);
+    const chosen = provider
+      ? eligible.find((m) => m.providerConfig?.provider === provider)
+      : eligible[0];
+
+    if (!chosen || !chosen.providerConfig) {
+      throw new ForbiddenException(
+        provider
+          ? `No enabled model configured for provider "${provider}". Please add a provider and model first.`
+          : 'No enabled AI model configured for this user. Please add an LLM provider and select a model first.',
+      );
+    }
+
+    return this.toDecryptedConfig(chosen);
   }
 
   async getDecryptedConfigById(

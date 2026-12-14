@@ -217,6 +217,7 @@ export interface UploadedAudioFile {
 export class AiService {
   private readonly logger = new Logger(AiService.name);
   private fetchFn: FetchLike = fetch;
+  private timeoutMs?: number;
 
   constructor(
     private readonly aiConfigService: AiConfigService,
@@ -229,6 +230,29 @@ export class AiService {
 
   setFetchForTesting(fetchFn: FetchLike): void {
     this.fetchFn = fetchFn;
+  }
+
+  setTimeoutForTesting(timeoutMs: number): void {
+    this.timeoutMs = timeoutMs;
+  }
+
+  private async resolveConfigQueue(
+    userId: string,
+    dto: Pick<AiChatDto, 'aiModelId' | 'aiProviderConfigId' | 'provider'>,
+    conversationModelId?: string | null,
+  ): Promise<DecryptedAiConfig[]> {
+    const requestedModelId = dto.aiModelId ?? dto.aiProviderConfigId;
+    if (typeof this.aiConfigService.getFallbackQueueConfigs === 'function') {
+      return this.aiConfigService.getFallbackQueueConfigs(
+        userId,
+        requestedModelId,
+        dto.provider,
+      );
+    }
+
+    return [
+      await this.resolveConfig(userId, dto, conversationModelId),
+    ];
   }
 
   private async resolveConfig(
@@ -277,11 +301,12 @@ export class AiService {
       ? await this.conversationsService.findOne(userId, dto.conversationId)
       : null;
 
-    const config = await this.resolveConfig(
+    const candidateConfigs = await this.resolveConfigQueue(
       userId,
       dto,
       existingConversation?.aiModelId ?? existingConversation?.aiProviderConfigId,
     );
+    const config = candidateConfigs[0];
 
     const conversation = existingConversation
       ? existingConversation
@@ -336,18 +361,10 @@ export class AiService {
       model: config.model,
     });
 
-    const messages: LlmMessage[] = [
+    const baseMessages: LlmMessage[] = [
       ...historyMessages,
       { role: 'user', content: dto.message },
     ];
-
-    onEvent?.({
-      type: 'meta',
-      conversationId: conversation.id,
-      aiModelId: config.id,
-      provider: config.provider,
-      model: config.model,
-    });
 
     const systemPrompt = this.buildSystemPrompt(
       dto.systemPrompt,
@@ -357,121 +374,162 @@ export class AiService {
       summary?.summary,
     );
 
+    let activeConfig = config;
     const executedTools: string[] = [];
     let finalReply = 'Reached the maximum number of tool execution steps.';
 
-    let toolsEnabled = config.capabilities?.tools !== false;
-    let capabilities = config.capabilities ?? null;
-    const persistToolCapability = async (supported: boolean) => {
-      if (capabilities?.tools === supported) {
-        return;
-      }
-      capabilities = { ...(capabilities ?? {}), tools: supported };
-      try {
-        await this.aiConfigService.updateCapabilities(config.id, {
-          tools: supported,
-        });
-      } catch (err) {
-        this.logger.warn(
-          `Failed to persist tool capability for config ${config.id}: ${
-            err instanceof Error ? err.message : 'unknown error'
-          }`,
-        );
-      }
-    };
+    for (
+      let candidateIdx = 0;
+      candidateIdx < candidateConfigs.length;
+      candidateIdx++
+    ) {
+      const candidate = candidateConfigs[candidateIdx];
+      const hasMoreFallbacks = candidateIdx < candidateConfigs.length - 1;
+      let hasEmittedDelta = false;
+      let hasExecutedTools = false;
+      const attemptMessages: LlmMessage[] = [...baseMessages];
+      const attemptExecutedTools: string[] = [];
 
-    const onLog = (log: any) => {
-      const snapshot = parseRateLimitHeaders(
-        log?.responseHeaders,
-        log?.responseStatus,
-      );
-      if (snapshot) {
-        void this.aiConfigService
-          .updateQuotaSnapshot(config.id, snapshot)
-          .catch(() => undefined);
-      }
-      return this.apiLogsService?.record({
-        userId,
+      onEvent?.({
+        type: 'meta',
         conversationId: conversation.id,
-        aiProviderConfigId: config.providerConfigId,
-        aiModelId: config.id,
-        provider: config.provider,
-        model: config.model,
-        ...log,
+        aiModelId: candidate.id,
+        provider: candidate.provider,
+        model: candidate.model,
       });
-    };
 
-    const invokeProvider = (tools: LlmToolDefinition[]) => {
-      const payload = {
-        provider: config.provider,
-        model: config.model,
-        apiKey: config.apiKey,
-        baseUrl: config.baseUrl,
-        apiFormat: config.apiFormat,
-        systemPrompt,
-        messages,
-        tools,
-        onLog,
-        ...(onEvent
-          ? {
-              onTextDelta: (delta: string) => {
-                onEvent({ type: 'delta', text: delta });
-              },
-            }
-          : {}),
+      let toolsEnabled = candidate.capabilities?.tools !== false;
+      let capabilities = candidate.capabilities ?? null;
+      const persistToolCapability = async (supported: boolean) => {
+        if (capabilities?.tools === supported) {
+          return;
+        }
+        capabilities = { ...(capabilities ?? {}), tools: supported };
+        try {
+          await this.aiConfigService.updateCapabilities(candidate.id, {
+            tools: supported,
+          });
+        } catch (err) {
+          this.logger.warn(
+            `Failed to persist tool capability for config ${candidate.id}: ${
+              err instanceof Error ? err.message : 'unknown error'
+            }`,
+          );
+        }
       };
-      return onEvent
-        ? callLlmProviderStream(payload, this.fetchFn)
-        : callLlmProvider(payload, this.fetchFn);
-    };
 
-    for (let step = 0; step < MAX_TOOL_ITERATIONS; step++) {
-      let response;
-      try {
-        response = await invokeProvider(toolsEnabled ? PROJECT_TOOLS : []);
-        if (toolsEnabled && capabilities?.tools === undefined) {
-          await persistToolCapability(true);
-        }
-      } catch (error) {
-        const msg = error instanceof Error ? error.message.toLowerCase() : '';
-        if (
-          toolsEnabled &&
-          (msg.includes('tool calling') || msg.includes('tool_use')) &&
-          msg.includes('not supported')
-        ) {
-          toolsEnabled = false;
-          await persistToolCapability(false);
-          response = await invokeProvider([]);
-        } else {
-          throw error;
-        }
-      }
-
-      if (!response.toolCalls.length) {
-        finalReply = response.text;
-        break;
-      }
-
-      messages.push({
-        role: 'assistant',
-        content: response.text,
-        toolCalls: response.toolCalls,
-      });
-
-      for (const toolCall of response.toolCalls) {
-        executedTools.push(toolCall.name);
-        onEvent?.({ type: 'status', tool: toolCall.name });
-        const result = await this.executeTool(
-          userId,
-          toolCall.name,
-          toolCall.arguments,
+      const onLog = (log: any) => {
+        const snapshot = parseRateLimitHeaders(
+          log?.responseHeaders,
+          log?.responseStatus,
         );
-        messages.push({
-          role: 'tool',
-          toolCallId: toolCall.id,
-          toolName: toolCall.name,
-          content: JSON.stringify(result),
+        if (snapshot) {
+          void this.aiConfigService
+            .updateQuotaSnapshot(candidate.id, snapshot)
+            .catch(() => undefined);
+        }
+        return this.apiLogsService?.record({
+          userId,
+          conversationId: conversation.id,
+          aiProviderConfigId: candidate.providerConfigId,
+          aiModelId: candidate.id,
+          provider: candidate.provider,
+          model: candidate.model,
+          ...log,
         });
+      };
+
+      const invokeProvider = (tools: LlmToolDefinition[]) => {
+        const payload = {
+          provider: candidate.provider,
+          model: candidate.model,
+          apiKey: candidate.apiKey,
+          baseUrl: candidate.baseUrl,
+          apiFormat: candidate.apiFormat,
+          systemPrompt,
+          messages: attemptMessages,
+          tools,
+          onLog,
+          ...(this.timeoutMs ? { timeoutMs: this.timeoutMs } : {}),
+          ...(onEvent
+            ? {
+                onTextDelta: (delta: string) => {
+                  hasEmittedDelta = true;
+                  onEvent({ type: 'delta', text: delta });
+                },
+              }
+            : {}),
+        };
+        return onEvent
+          ? callLlmProviderStream(payload, this.fetchFn)
+          : callLlmProvider(payload, this.fetchFn);
+      };
+
+      try {
+        for (let step = 0; step < MAX_TOOL_ITERATIONS; step++) {
+          let response;
+          try {
+            response = await invokeProvider(toolsEnabled ? PROJECT_TOOLS : []);
+            if (toolsEnabled && capabilities?.tools === undefined) {
+              await persistToolCapability(true);
+            }
+          } catch (error) {
+            const msg = error instanceof Error ? error.message.toLowerCase() : '';
+            if (
+              toolsEnabled &&
+              (msg.includes('tool calling') || msg.includes('tool_use')) &&
+              msg.includes('not supported')
+            ) {
+              toolsEnabled = false;
+              await persistToolCapability(false);
+              response = await invokeProvider([]);
+            } else {
+              throw error;
+            }
+          }
+
+          if (!response.toolCalls.length) {
+            finalReply = response.text;
+            break;
+          }
+
+          attemptMessages.push({
+            role: 'assistant',
+            content: response.text,
+            toolCalls: response.toolCalls,
+          });
+
+          for (const toolCall of response.toolCalls) {
+            hasExecutedTools = true;
+            attemptExecutedTools.push(toolCall.name);
+            onEvent?.({ type: 'status', tool: toolCall.name });
+            const result = await this.executeTool(
+              userId,
+              toolCall.name,
+              toolCall.arguments,
+            );
+            attemptMessages.push({
+              role: 'tool',
+              toolCallId: toolCall.id,
+              toolName: toolCall.name,
+              content: JSON.stringify(result),
+            });
+          }
+        }
+
+        activeConfig = candidate;
+        executedTools.push(...attemptExecutedTools);
+        break;
+      } catch (error) {
+        if (hasMoreFallbacks && !hasEmittedDelta && !hasExecutedTools) {
+          this.logger.warn(
+            `Model ${candidate.provider}/${candidate.model} failed (${
+              error instanceof Error ? error.message : 'unknown error'
+            }); falling back to next model in queue.`,
+          );
+          continue;
+        }
+        throw error;
       }
     }
 
@@ -479,19 +537,19 @@ export class AiService {
       conversationId: conversation.id,
       role: MessageRole.ASSISTANT,
       content: finalReply,
-      provider: config.provider,
-      model: config.model,
+      provider: activeConfig.provider,
+      model: activeConfig.model,
       metadata: executedTools.length ? { executedTools } : null,
     });
 
-    await this.aiConfigService.touchLastUsed(config.id);
-    await this.maybeRefreshSummary(userId, conversation.id, config, false);
+    await this.aiConfigService.touchLastUsed(activeConfig.id);
+    await this.maybeRefreshSummary(userId, conversation.id, activeConfig, false);
 
     const finalResponse: AiChatResponse = {
       conversationId: conversation.id,
-      aiProviderConfigId: config.id,
-      provider: config.provider,
-      model: config.model,
+      aiProviderConfigId: activeConfig.id,
+      provider: activeConfig.provider,
+      model: activeConfig.model,
       reply: finalReply,
       executedTools,
     };

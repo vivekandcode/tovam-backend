@@ -586,4 +586,186 @@ describe('AiService', () => {
     assert.equal(events[1].text, 'Hello ');
     assert.equal(events[2].text, 'world!');
   });
+
+  it('falls back to the next model in queue when the primary or temporary model fails before streaming', async () => {
+    const fakeAiConfigService = {
+      getFallbackQueueConfigs: async (userId: string) => [
+        {
+          id: 'model-temp',
+          providerConfigId: 'prov-1',
+          userId,
+          provider: AiProvider.GROQ,
+          model: 'failing-model',
+          baseUrl: 'https://api.groq.com/openai/v1',
+          apiFormat: AiApiFormat.OPENAI_COMPATIBLE,
+          apiKey: 'sk-1',
+          capabilities: { tools: false },
+        },
+        {
+          id: 'model-top',
+          providerConfigId: 'prov-2',
+          userId,
+          provider: AiProvider.OPENAI,
+          model: 'fallback-model',
+          baseUrl: 'https://api.openai.com/v1',
+          apiFormat: AiApiFormat.OPENAI_COMPATIBLE,
+          apiKey: 'sk-2',
+          capabilities: { tools: false },
+        },
+      ],
+      updateQuotaSnapshot: async () => undefined,
+      touchLastUsed: async () => undefined,
+    };
+
+    const fakeConversationsService = {
+      create: async () => ({
+        id: 'conv-fb',
+        aiModelId: 'model-temp',
+        aiProviderConfigId: 'prov-1',
+      }),
+      getSummary: async () => null,
+      getRecentMessages: async () => [],
+      getMessagesForSummarization: async () => [],
+      addMessage: async (msg: any) => ({ id: 'msg-fb', ...msg }),
+    };
+
+    const encoder = new TextEncoder();
+    let callIdx = 0;
+    const mockFetch: typeof fetch = async () => {
+      callIdx += 1;
+      if (callIdx === 1) {
+        return new Response(
+          JSON.stringify({ error: { message: 'Rate limit exceeded' } }),
+          { status: 429, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      const sseBody = new ReadableStream({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode('data: {"choices":[{"delta":{"content":"Recovered!"}}]}\n\n'),
+          );
+          controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+          controller.close();
+        },
+      });
+      return new Response(sseBody, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    };
+
+    const aiService = new AiService(
+      fakeAiConfigService as any,
+      { findAll: async () => [] } as any,
+      fakeConversationsService as any,
+      { findActiveForPrompt: async () => [] } as any,
+    );
+    aiService.setFetchForTesting(mockFetch);
+
+    const events: any[] = [];
+    const result = await aiService.chatStream(
+      USER_A,
+      { message: 'Test fallback', aiModelId: 'model-temp' },
+      (event) => events.push(event),
+    );
+
+    assert.equal(callIdx, 2);
+    assert.equal(result.model, 'fallback-model');
+    assert.equal(result.reply, 'Recovered!');
+    assert.deepEqual(
+      events.map((e) => e.type),
+      ['meta', 'meta', 'delta', 'done'],
+    );
+    assert.equal(events[1].model, 'fallback-model');
+  });
+
+  it('aborts a hanging provider after timeout and falls back to the next model in queue', async () => {
+    const fakeAiConfigService = {
+      getFallbackQueueConfigs: async (userId: string) => [
+        {
+          id: 'model-hang',
+          providerConfigId: 'prov-1',
+          userId,
+          provider: AiProvider.GROQ,
+          model: 'hanging-model',
+          baseUrl: 'https://api.groq.com/openai/v1',
+          apiFormat: AiApiFormat.OPENAI_COMPATIBLE,
+          apiKey: 'sk-1',
+          capabilities: { tools: false },
+        },
+        {
+          id: 'model-fast',
+          providerConfigId: 'prov-2',
+          userId,
+          provider: AiProvider.OPENAI,
+          model: 'fast-fallback-model',
+          baseUrl: 'https://api.openai.com/v1',
+          apiFormat: AiApiFormat.OPENAI_COMPATIBLE,
+          apiKey: 'sk-2',
+          capabilities: { tools: false },
+        },
+      ],
+      updateQuotaSnapshot: async () => undefined,
+      touchLastUsed: async () => undefined,
+    };
+
+    const fakeConversationsService = {
+      create: async () => ({
+        id: 'conv-timeout',
+        aiModelId: 'model-hang',
+        aiProviderConfigId: 'prov-1',
+      }),
+      getSummary: async () => null,
+      getRecentMessages: async () => [],
+      getMessagesForSummarization: async () => [],
+      addMessage: async (msg: any) => ({ id: 'msg-timeout', ...msg }),
+    };
+
+    const encoder = new TextEncoder();
+    let callIdx = 0;
+    const mockFetch: typeof fetch = async (_url, init) => {
+      callIdx += 1;
+      if (callIdx === 1) {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new Error('Aborted due to timeout')),
+            { once: true },
+          );
+        });
+      }
+      const sseBody = new ReadableStream({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode('data: {"choices":[{"delta":{"content":"Fast reply"}}]}\n\n'),
+          );
+          controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+          controller.close();
+        },
+      });
+      return new Response(sseBody, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    };
+
+    const aiService = new AiService(
+      fakeAiConfigService as any,
+      { findAll: async () => [] } as any,
+      fakeConversationsService as any,
+      { findActiveForPrompt: async () => [] } as any,
+    );
+    aiService.setFetchForTesting(mockFetch);
+    aiService.setTimeoutForTesting(30);
+
+    const result = await aiService.chatStream(
+      USER_A,
+      { message: 'Hello?' },
+      () => undefined,
+    );
+
+    assert.equal(callIdx, 2);
+    assert.equal(result.model, 'fast-fallback-model');
+    assert.equal(result.reply, 'Fast reply');
+  });
 });
