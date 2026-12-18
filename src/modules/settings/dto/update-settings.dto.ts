@@ -1,4 +1,5 @@
-import { IsIn, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { Type } from 'class-transformer';
+import { IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min, MinLength } from 'class-validator';
 import {
   SUPPORTED_CURRENCIES,
   SupportedCurrency,
@@ -8,6 +9,13 @@ export class UpdateSettingsDto {
   @IsOptional()
   @IsIn(SUPPORTED_CURRENCIES)
   currency?: SupportedCurrency;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(60)
+  autoSaveDelaySeconds?: number;
 
   @IsOptional()
   @IsString()

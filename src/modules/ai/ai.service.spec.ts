@@ -983,4 +983,156 @@ describe('AiService', () => {
     assert.equal(persistedMessages[1].content, 'Partial answer');
     assert.deepEqual(persistedMessages[1].metadata, { cancelled: true });
   });
+
+  it('executes list_llm_fallback_chain and reorder_llm_fallback_chain tools for the user', async () => {
+    let modelsState = [
+      {
+        id: 'model-1',
+        priority: 0,
+        model: 'llama-3.3-70b',
+        displayName: 'Llama 70B',
+        provider: AiProvider.GROQ,
+        providerLabel: 'Groq',
+        isEnabled: true,
+        providerEnabled: true,
+      },
+      {
+        id: 'model-2',
+        priority: 1,
+        model: 'gemini-2.5-flash',
+        displayName: 'Gemini Flash',
+        provider: AiProvider.GEMINI,
+        providerLabel: 'Google Gemini',
+        isEnabled: true,
+        providerEnabled: true,
+      },
+    ];
+    let reorderedWith: string[] = [];
+
+    const fakeAiConfigService = {
+      getFallbackQueueConfigs: async (userId: string) => [
+        {
+          id: 'model-1',
+          providerConfigId: 'prov-1',
+          userId,
+          provider: AiProvider.GROQ,
+          model: 'llama-3.3-70b',
+          baseUrl: 'https://api.groq.com/openai/v1',
+          apiFormat: AiApiFormat.OPENAI_COMPATIBLE,
+          apiKey: 'sk-1',
+          capabilities: { tools: true },
+        },
+      ],
+      findAllModels: async () => modelsState,
+      reorderModels: async (_userId: string, orderedIds: string[]) => {
+        reorderedWith = orderedIds;
+        modelsState = orderedIds
+          .map((id, idx) => {
+            const found = modelsState.find((m) => m.id === id);
+            return found ? { ...found, priority: idx } : null;
+          })
+          .filter((m): m is (typeof modelsState)[number] => Boolean(m));
+        return modelsState;
+      },
+      updateCapabilities: async () => undefined,
+      updateQuotaSnapshot: async () => undefined,
+      touchLastUsed: async () => undefined,
+    };
+
+    const fakeConversationsService = {
+      create: async () => ({
+        id: 'conv-tools-chain',
+        aiModelId: 'model-1',
+        aiProviderConfigId: 'prov-1',
+      }),
+      getSummary: async () => null,
+      getRecentMessages: async () => [],
+      getMessagesForSummarization: async () => [],
+      addMessage: async (msg: any) => ({ id: 'msg-chain', ...msg }),
+    };
+
+    let callCount = 0;
+    const toolOutputs: any[] = [];
+    const mockFetch: typeof fetch = async (_url, init) => {
+      callCount += 1;
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      if (callCount === 1) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: 'tc-list',
+                      type: 'function',
+                      function: { name: 'list_llm_fallback_chain', arguments: '{}' },
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (callCount === 2) {
+        const lastToolMsg = body.messages[body.messages.length - 1];
+        toolOutputs.push(JSON.parse(lastToolMsg.content));
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: 'tc-reorder',
+                      type: 'function',
+                      function: {
+                        name: 'reorder_llm_fallback_chain',
+                        arguments: JSON.stringify({ orderedIds: ['model-2'] }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      const lastToolMsg = body.messages[body.messages.length - 1];
+      toolOutputs.push(JSON.parse(lastToolMsg.content));
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'Moved Gemini Flash to #1 in your fallback chain.' } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const aiService = new AiService(
+      fakeAiConfigService as any,
+      { findAll: async () => [] } as any,
+      fakeConversationsService as any,
+      { findActiveForPrompt: async () => [] } as any,
+    );
+    aiService.setFetchForTesting(mockFetch);
+
+    const result = await aiService.chat(USER_A, {
+      message: 'Move Gemini Flash to the top of my fallback chain',
+    });
+
+    assert.deepEqual(reorderedWith, ['model-2', 'model-1']);
+    assert.equal(toolOutputs[0][0].id, 'model-1');
+    assert.equal(toolOutputs[1][0].id, 'model-2');
+    assert.equal(toolOutputs[1][0].order, 1);
+    assert.deepEqual(result.executedTools, [
+      'list_llm_fallback_chain',
+      'reorder_llm_fallback_chain',
+    ]);
+    assert.equal(result.reply, 'Moved Gemini Flash to #1 in your fallback chain.');
+  });
 });

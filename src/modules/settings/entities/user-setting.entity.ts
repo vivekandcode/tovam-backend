@@ -12,6 +12,8 @@ import { User } from '../../users/entities/user.entity';
 
 export const DEFAULT_CURRENCY = 'INR';
 export const CURRENCY_SETTING_KEY = 'currency';
+export const DEFAULT_AUTO_SAVE_DELAY_SECONDS = 2;
+export const AUTO_SAVE_DELAY_SETTING_KEY = 'auto_save_delay_seconds';
 
 export const SUPPORTED_CURRENCIES = [
   'INR',

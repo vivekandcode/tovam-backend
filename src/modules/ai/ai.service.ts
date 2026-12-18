@@ -45,7 +45,7 @@ export type AiStreamEvent =
 import { parseRateLimitHeaders } from './utils/rate-limit.util';
 
 const DEFAULT_SYSTEM_PROMPT =
-  'You are the AI assistant for this personal assistant project. You can inspect, create, update, and delete tasks and expenses (including custom expense types) using the provided tools. Be concise and confirm any changes you make.';
+  'You are the AI assistant for this personal assistant project. You can inspect, create, update, and delete tasks and expenses (including custom expense types), and inspect or reorder the user\'s LLM fallback chain using the provided tools. Be concise and confirm any changes you make.';
 
 const MAX_TOOL_ITERATIONS = 5;
 const RECENT_MESSAGES_LIMIT = 15;
@@ -187,6 +187,32 @@ const PROJECT_TOOLS: LlmToolDefinition[] = [
         id: { type: 'string', description: 'Expense type UUID' },
       },
       required: ['id'],
+    },
+  },
+  {
+    name: 'list_llm_fallback_chain',
+    description:
+      'List all configured LLM models for the user in their current fallback queue order (order 1 / priority 0 is tried first).',
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    name: 'reorder_llm_fallback_chain',
+    description:
+      'Reorder the user\'s LLM fallback chain by providing the model UUIDs in the desired priority order (first ID = highest priority).',
+    parameters: {
+      type: 'object',
+      properties: {
+        orderedIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Array of AI model UUIDs in desired fallback order (first item becomes priority #1).',
+        },
+      },
+      required: ['orderedIds'],
     },
   },
 ];
@@ -858,6 +884,53 @@ export class AiService {
           }
           await this.expensesService.removeType(userId, String(args.id ?? ''));
           return { deleted: true, id: args.id };
+        case 'list_llm_fallback_chain': {
+          const models = await this.aiConfigService.findAllModels(userId);
+          return models.map((m, index) => ({
+            id: m.id,
+            order: index + 1,
+            priority: m.priority,
+            model: m.model,
+            displayName: m.displayName,
+            provider: m.provider,
+            providerLabel: m.providerLabel,
+            isEnabled: m.isEnabled,
+            providerEnabled: m.providerEnabled,
+          }));
+        }
+        case 'reorder_llm_fallback_chain': {
+          const rawIds = Array.isArray(args.orderedIds) ? args.orderedIds : [];
+          const requestedIds = Array.from(
+            new Set(
+              rawIds
+                .filter((id): id is string => typeof id === 'string')
+                .map((id) => id.trim())
+                .filter(Boolean),
+            ),
+          );
+          if (!requestedIds.length) {
+            return { error: 'orderedIds must be a non-empty array of model IDs.' };
+          }
+          const currentModels = await this.aiConfigService.findAllModels(userId);
+          const remainingIds = currentModels
+            .map((m) => m.id)
+            .filter((id) => !requestedIds.includes(id));
+          const updated = await this.aiConfigService.reorderModels(userId, [
+            ...requestedIds,
+            ...remainingIds,
+          ]);
+          return updated.map((m, index) => ({
+            id: m.id,
+            order: index + 1,
+            priority: m.priority,
+            model: m.model,
+            displayName: m.displayName,
+            provider: m.provider,
+            providerLabel: m.providerLabel,
+            isEnabled: m.isEnabled,
+            providerEnabled: m.providerEnabled,
+          }));
+        }
         default:
           return { error: `Unknown tool: ${name}` };
       }
