@@ -3,13 +3,16 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
 import {
+  AUTO_SAVE_DELAY_SETTING_KEY,
   CURRENCY_SETTING_KEY,
+  DEFAULT_AUTO_SAVE_DELAY_SECONDS,
   DEFAULT_CURRENCY,
   UserSetting,
 } from './entities/user-setting.entity';
 
 export interface UserSettingsResponse extends UserSetting {
   currency: string;
+  autoSaveDelaySeconds: number;
 }
 
 @Injectable()
@@ -40,14 +43,23 @@ export class SettingsService {
   }
 
   async getOrCreate(userId: string): Promise<UserSettingsResponse> {
-    const row = await this.getOrCreateSetting(
-      userId,
-      CURRENCY_SETTING_KEY,
-      DEFAULT_CURRENCY,
-    );
+    const [currencyRow, autoSaveRow] = await Promise.all([
+      this.getOrCreateSetting(userId, CURRENCY_SETTING_KEY, DEFAULT_CURRENCY),
+      this.getOrCreateSetting(
+        userId,
+        AUTO_SAVE_DELAY_SETTING_KEY,
+        String(DEFAULT_AUTO_SAVE_DELAY_SECONDS),
+      ),
+    ]);
+    const parsedDelay = Number(autoSaveRow.value);
+    const autoSaveDelaySeconds = Number.isFinite(parsedDelay)
+      ? Math.max(0, Math.min(60, Math.round(parsedDelay)))
+      : DEFAULT_AUTO_SAVE_DELAY_SECONDS;
+
     return {
-      ...row,
-      currency: row.value,
+      ...currencyRow,
+      currency: currencyRow.value,
+      autoSaveDelaySeconds,
     };
   }
 
@@ -75,6 +87,16 @@ export class SettingsService {
       );
       currencyRow.value = dto.currency;
       await this.settingsRepository.save(currencyRow);
+    }
+
+    if (dto.autoSaveDelaySeconds !== undefined) {
+      const autoSaveRow = await this.getOrCreateSetting(
+        userId,
+        AUTO_SAVE_DELAY_SETTING_KEY,
+        String(DEFAULT_AUTO_SAVE_DELAY_SECONDS),
+      );
+      autoSaveRow.value = String(dto.autoSaveDelaySeconds);
+      await this.settingsRepository.save(autoSaveRow);
     }
 
     if (dto.setting !== undefined) {
