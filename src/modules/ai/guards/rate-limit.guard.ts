@@ -11,6 +11,7 @@ export class RateLimitGuard implements CanActivate {
   private readonly hits = new Map<string, number[]>();
   private readonly windowMs = 60_000;
   private readonly maxRequests = 20;
+  private requestCount = 0;
 
   canActivate(context: ExecutionContext): boolean {
     const request = context.switchToHttp().getRequest();
@@ -29,7 +30,30 @@ export class RateLimitGuard implements CanActivate {
 
     recent.push(now);
     this.hits.set(routeKey, recent);
+
+    this.requestCount++;
+    if (this.requestCount >= 1000) {
+      this.cleanup(now);
+      this.requestCount = 0;
+    }
+
     return true;
+  }
+
+  private cleanup(now: number): void {
+    const windowStart = now - this.windowMs;
+
+    for (const [key, timestamps] of this.hits.entries()) {
+      const recent = timestamps.filter(
+        (timestamp) => timestamp > windowStart,
+      );
+
+      if (recent.length === 0) {
+        this.hits.delete(key);
+      } else {
+        this.hits.set(key, recent);
+      }
+    }
   }
 }
 
